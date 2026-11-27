@@ -1,31 +1,58 @@
 # AirPlay Everywhere
 
-AirPlay to the devices you already own. This first version turns a Windows PC and its speakers into an AirPlay 2 audio receiver. It appears on an iPhone as **书房** (Study) and can join a multiroom playback group.
+Turn a Windows PC and its speakers into an AirPlay 2 audio receiver. Select **书房** (Study) on your iPhone to play music through the PC, or select it alongside another AirPlay 2 speaker for multiroom playback.
 
-## Run on Windows
+## Play music on Windows
 
-Use 64-bit Python 3.12 and a Windows audio output device. Shared-clock mode also needs stable Rust and a linker for the first build. On a standard Windows installation, rustup uses the Microsoft C++ Build Tools. Connect the PC and the sender to the same local network. [Rust installation](https://www.rust-lang.org/tools/install)
+Connect the PC and iPhone to the same local network. The PC can use Ethernet or Wi-Fi. Select the speakers you want under **Settings → System → Sound → Output** in Windows.
+
+Install Git and 64-bit Python 3.12. For multiroom playback, also install stable Rust with Cargo. On the default Windows MSVC toolchain, select **Desktop development with C++** in the Microsoft C++ Build Tools installer. [Rust setup on Windows](https://learn.microsoft.com/en-us/windows/dev-environment/rust/setup)
+
+Open PowerShell, clone the project and list your network adapters.
 
 ```powershell
 git clone https://github.com/HayatoKanee/airplay-everywhere.git
 cd airplay-everywhere
-Get-NetAdapter -Physical
-.\Start.ps1 -SharedClock -InterfaceAlias 'Ethernet'
+Get-NetAdapter -Physical | Format-Table Name, Status
 ```
 
-Replace `Ethernet` with the adapter name printed on your PC, such as `Wi-Fi` or `以太网`. Open the AirPlay picker on the iPhone and select **书房**. For multiroom playback, select a second AirPlay 2 speaker in the same picker.
+Start the receiver with the `Name` of the connected adapter. This example uses `Wi-Fi`.
 
-The first run downloads the pinned receiver sources and installs the Python dependencies in `.runtime`. Shared-clock mode builds the Rust extension and reuses it on subsequent launches. The receiver uses the default Windows audio output. Keep the terminal open while playing and press Ctrl+C to stop. To change the advertised name, add `-Name 'Living Room'`. If you have multiple Python installations, pass the path to Python 3.12 with `-Python`.
+```powershell
+.\Start.ps1 -SharedClock -InterfaceAlias 'Wi-Fi'
+```
 
-## Playback and synchronization
+The first launch downloads the pinned receiver sources, installs Python dependencies in `.runtime` and builds the Rust audio module. Later launches reuse the build. Keep PowerShell open while listening. Press **Ctrl+C** to stop the receiver.
 
-`-SharedClock` follows the sender's PTP clock and RTP anchors. Python handles the AirPlay session and hands decoded PCM to a bounded Rust queue. The Rust callback schedules and resamples audio against the sound device's reported playback time. An expired clock mapping mutes output until timing returns. Omit `-SharedClock` to use the baseline playback path.
+On your iPhone, start a song, open **Control Center**, tap **AirPlay** in the playback controls and select **书房**. To add the PC to music already playing elsewhere, keep the first speaker selected and tap **书房** as well. [Apple’s AirPlay audio guide](https://support.apple.com/en-us/105068)
 
-A Windows hardware test received 44.1 kHz ALAC from an iPhone, played it through a 48 kHz output, and joined a second AirPlay 2 speaker. The sender requested a 1.75-second buffer. The default `-RealtimeCorrectionMs 250` brought the target delay to about two seconds in that session. Absolute acoustic alignment between speakers still needs a microphone measurement.
+### Launch options
 
-## Development
+| To do this | Use this option |
+| --- | --- |
+| Change the name in the AirPlay picker | Add `-Name 'Living Room'`. |
+| Try single-speaker playback with Python and PyAudio | Omit `-SharedClock`. This mode runs without Rust. |
+| Choose a specific Python 3.12 installation | On first setup, pass `-Python` with the full path to `python.exe`. |
+| Prepare the shared-clock receiver and exit | Run `.\Start.ps1 -SharedClock -PrepareOnly`. |
 
-The Rust tests exercise RTP wraparound, resampling, buffer pressure, packet gaps, flushes and clock drift. Install Python 3.12 on the system path for the PyO3 test executable. The receiver integration suite uses the prepared Windows runtime.
+## Timing and troubleshooting
+
+Shared-clock mode follows the sender’s Precision Time Protocol (PTP) clock. The Rust audio callback uses the sound device’s playback timestamp to resample and schedule each block. When the clock expires, the receiver mutes until it can lock again.
+
+| What you see or hear | What to check |
+| --- | --- |
+| **书房** is missing from the AirPlay picker | Verify `-InterfaceAlias` is the adapter on the iPhone’s LAN. The receiver advertises on that adapter using Bonjour (mDNS). |
+| The receiver reports `PTP could not bind UDP 319/320` | Run `Get-NetUDPEndpoint -LocalPort 319,320` and check `OwningProcess`. The shared-clock receiver needs both ports during playback. |
+| Music takes a moment to start | AirPlay buffers ahead for grouped playback. In one iPhone session the sender requested 1.75 seconds. The default `-RealtimeCorrectionMs 250` brought the realtime target to about two seconds. |
+| The receiver connects but is silent | Check the Windows output device and the receiver terminal. `PTP: shared clock acquired` confirms clock lock. The periodic `missing PCM frames` count reports scheduled frames for which audio was unavailable. |
+
+Listening tests covered Apple Lossless (ALAC) and an iPhone playing to the PC and a second AirPlay 2 speaker together. In a logged iPhone session the Rust receiver converted 44.1 kHz audio for a 48 kHz Windows output. Across ten reporting intervals and 5,010 device callbacks it reported zero missing PCM frames. The receiver reacquired the shared clock after one loss of lock. Measuring the audible offset between rooms requires an acoustic recording.
+
+## Development and tests
+
+The complete receiver runs on Windows. CI builds and tests the Rust audio module on Windows, macOS and Linux, and runs the receiver integration tests on Windows. [GitHub Actions](https://github.com/HayatoKanee/airplay-everywhere/actions/workflows/test.yml)
+
+With Python 3.12 and Cargo on your path, run the headless tests from the repository root. They cover RTP timestamp wraparound, resampling, queue backpressure, clock loss and recovery, and session handoff.
 
 ```powershell
 cargo test --locked --manifest-path native/Cargo.toml
@@ -33,18 +60,21 @@ cargo test --locked --manifest-path native/Cargo.toml
 .\.runtime\venv\Scripts\python.exe -m unittest -v test_sync
 ```
 
-To exercise the default sound device, run the opt-in test below. It queues half a second of silent stereo PCM at 44.1 kHz and checks the device actually rendered it. The release benchmark measures the PCM queue and renderer with synthetic input.
+To verify a real sound device, run the opt-in test. It sends half a second of silent stereo audio and checks how many frames the device callback rendered.
 
 ```powershell
 $env:AIRPLAY_TEST_DEVICE = '1'
 .\.runtime\venv\Scripts\python.exe -m unittest -v test_sync.DeviceTests
+```
+
+The release benchmark times the PCM queue and renderer on synthetic stereo input.
+
+```powershell
 cargo test --locked --release --manifest-path native/Cargo.toml time_stereo_pcm -- --ignored --nocapture
 ```
 
-`receiver.py` selects the interface and loads the receiver identity. `windows_sync.py` manages sessions, follows PTP and maps the local monotonic clock to the device clock. `native/src/playout.rs` contains the PCM queue, interpolation and phase correction. `native/src/lib.rs` connects the renderer to CPAL and exposes it to Python. GitHub Actions exercises the native module on Windows, macOS and Linux and the receiver integration on Windows.
-
-`prepare.py` verifies both source archives by SHA-256 and applies the changes in `integrate.py`. The virtual environment, downloaded sources, logs and pairing data live under `.runtime`.
+`receiver.py` selects the LAN interface and loads the receiver identity. `windows_sync.py` follows the PTP clock and sends decoded PCM and timing updates to Rust. `native/src/playout.rs` owns the bounded queue and the resampler. `native/src/lib.rs` connects them to the audio device through CPAL. Pairing data and downloaded dependencies stay under `.runtime`.
 
 ## Credits and license
 
-The MIT license applies to this project's original code and documentation. The runtime uses the timing helpers and Windows fixes from Airplay2PC v0.1.1 and downloads the OpenAirplay receiver at commit `6c343d3679ddb561c61566985acaaf587d0a3bd3`. The upstream receiver has no license file at that revision. Third-party material, including patch context, retains its original terms. [MIT license](LICENSE) · [Airplay2PC](https://github.com/mrk1987/Airplay2PC/tree/v0.1.1) · [OpenAirplay receiver](https://github.com/openairplay/airplay2-receiver/tree/6c343d3679ddb561c61566985acaaf587d0a3bd3)
+The MIT license applies to this project’s original code and documentation. Setup downloads the OpenAirplay receiver at commit `6c343d3679ddb561c61566985acaaf587d0a3bd3` and the timing helpers and Windows fixes from Airplay2PC v0.1.1. `prepare.py` verifies both source archives by SHA-256 before `integrate.py` applies the local changes. The pinned OpenAirplay revision has no license file. Third-party material, including patch context, retains its original terms. [MIT license](LICENSE) · [Airplay2PC](https://github.com/mrk1987/Airplay2PC/tree/v0.1.1) · [OpenAirplay receiver](https://github.com/openairplay/airplay2-receiver/tree/6c343d3679ddb561c61566985acaaf587d0a3bd3)
