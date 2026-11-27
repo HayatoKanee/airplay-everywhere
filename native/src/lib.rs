@@ -154,8 +154,8 @@ impl Output {
         Ok(())
     }
 
-    fn mute(&mut self) -> PyResult<()> {
-        self.writer()?.schedule(None, false);
+    fn mute(&mut self, same_timeline: bool) -> PyResult<()> {
+        self.writer()?.mute(same_timeline);
         Ok(())
     }
 

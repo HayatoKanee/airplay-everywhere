@@ -78,6 +78,20 @@ impl Writer {
         self.updates.write(self.control);
     }
 
+    pub fn mute(&mut self, same_timeline: bool) {
+        // An empty validity interval silences every frame. Keeping the last
+        // reference lets the reader retire old PCM while this sender is playing.
+        let reference = self
+            .control
+            .timing
+            .filter(|_| same_timeline)
+            .map(|t| Timing {
+                until_ns: t.reference_ns,
+                ..t
+            });
+        self.schedule(reference, true);
+    }
+
     pub fn flush(&mut self) {
         // The next callback drops exactly the frames published before the flush.
         // Packets arriving between the flush and that callback belong to the new track.
@@ -154,17 +168,20 @@ pub(crate) struct Block {
 }
 
 impl Renderer {
-    fn samples(&mut self, timestamp: u32, weight: f64, visible_end: u64) -> Option<Stereo> {
-        // The decoder delivers frames in RTP order. Keep the left neighbour for
-        // upsampling and across callbacks, including at the 32-bit RTP wrap.
+    fn advance_to(&mut self, timestamp: u32, visible_end: u64) {
         while self.consumed < visible_end {
-            let next = self.queue.peek().ok()?;
+            let Ok(next) = self.queue.peek() else { break };
             if next.timestamp.wrapping_sub(timestamp) as i32 > 0 {
                 break;
             }
             self.left = self.queue.pop().ok();
             self.consumed += 1;
         }
+    }
+
+    fn samples(&mut self, timestamp: u32, weight: f64, visible_end: u64) -> Option<Stereo> {
+        // Keep the left neighbour across callbacks and the 32-bit RTP wrap.
+        self.advance_to(timestamp, visible_end);
         let a = self.left.filter(|f| f.timestamp == timestamp)?.samples;
         if weight == 0.0 {
             return Some(a);
@@ -206,10 +223,25 @@ impl Renderer {
         }
         output.fill(T::EQUILIBRIUM);
         let mut block = Block::default();
-        let Some(timing) = control.timing.filter(|t| dac_ns < t.until_ns) else {
+        let Some(timing) = control.timing else {
             self.cursor = Cursor::default();
             return block;
         };
+        if dac_ns >= timing.until_ns {
+            self.cursor = Cursor::default();
+            // Leave one second of PCM history in case the next clock fit shifts.
+            // Stop extrapolating after 30 s. A stale fit never schedules sound.
+            let age = dac_ns.saturating_sub(timing.reference_ns);
+            if age < 30_000_000_000 {
+                let oldest =
+                    timing.rtp + (age as f64 * 1e-9 * timing.clock_rate - 1.0) * self.source_rate;
+                self.advance_to(
+                    (oldest.rem_euclid(RTP_CYCLE) as u32).wrapping_sub(1),
+                    visible_end,
+                );
+            }
+            return block;
+        }
         let frames = output.len() / channels;
         // Start and stop at the first output frame on or after each clock boundary.
         let frame_at = |ns: u64| {

@@ -135,6 +135,45 @@ fn clock_expiry_mutes_inside_a_block_and_reacquisition_resets_phase() {
 }
 
 #[test]
+fn clock_outage_keeps_the_next_audible_frame_ready_in_a_full_queue() {
+    let (mut writer, mut renderer) = playout(1000, 1, 1000);
+    let origin = u32::MAX - 1000;
+    writer.push(origin, &pcm(&[1; 3000])).unwrap();
+    writer.schedule(Some(timing(origin)), true);
+    renderer.render(&mut [0i16; 1], 1, 0);
+    writer.mute(true);
+    let mut silent = [9i16; 1];
+    renderer.render(&mut silent, 1, 3_000_000_000);
+    assert_eq!(silent, [0]);
+    assert!(
+        writer
+            .push(origin.wrapping_add(3000), &pcm(&[8; 1000]))
+            .unwrap()
+    );
+    writer.schedule(Some(timing(origin)), true);
+    let mut resumed = [0i16; 1];
+    let block = renderer.render(&mut resumed, 1, 3_500_000_000);
+    assert_eq!(resumed, [8]);
+    assert_eq!(block.missing, 0);
+}
+
+#[test]
+fn paused_and_long_expired_clocks_preserve_queued_audio() {
+    for (same_timeline, time) in [(false, 3_000_000_000), (true, 31_000_000_000)] {
+        let (mut writer, mut renderer) = playout(1000, 1, 1000);
+        writer.push(0, &pcm(&[7; 3000])).unwrap();
+        writer.schedule(Some(timing(0)), true);
+        writer.mute(same_timeline);
+        renderer.render(&mut [9i16; 1], 1, time);
+        assert!(!writer.push(3000, &pcm(&[8])).unwrap());
+        writer.schedule(Some(timing(0)), true);
+        let mut output = [0i16; 1];
+        renderer.render(&mut output, 1, 0);
+        assert_eq!(output, [7]);
+    }
+}
+
+#[test]
 fn callback_jitter_and_device_drift_never_jump_the_pcm_phase() {
     let source = 44_100.0;
     let device = 48_000.0;

@@ -347,11 +347,13 @@ class WasapiOutput:
         self.clock_offset = 0
         self.calibrated_until = self.next_calibration = 0
         self.published = None
+        self.muted = True
         print(f'Timed AirPlay: Rust WASAPI {self.device.device_rate} Hz, stream {self.source_rate} Hz', flush=True)
 
     def flush(self):
         self.device.flush()
         self.published = None
+        self.muted = True
 
     def update(self, anchor, mapping, now):
         if now >= self.next_calibration:
@@ -368,12 +370,16 @@ class WasapiOutput:
         if (not playing(anchor) or mapping is None or mapping.uncertainty_ns > CLOCK_BUDGET_NS
                 or now >= min(mapping.valid_until_ns, self.calibrated_until)):
             if self.published is not None:
-                self.device.mute()
-                self.published = None
+                same_timeline = playing(anchor) and anchor.master_id == self.published[0].identity.master_id
+                if not self.muted or not same_timeline:
+                    self.device.mute(same_timeline)
+                self.muted = True
+                if not same_timeline:
+                    self.published = None
             return
 
         key = (mapping, anchor, self.calibrated_until)
-        if key == self.published:
+        if key == self.published and not self.muted:
             return
         if isinstance(anchor, RealtimeAnchor):
             bound = anchor.bind(mapping.identity, self.source_rate, sender_adjustment_samples=self.realtime_adjustment)
@@ -386,9 +392,10 @@ class WasapiOutput:
         elapsed = max(0, -reference)
         samples = (mapping.master_ns - bound.master_ns + elapsed * mapping.rate) * self.source_rate / NS
         rtp = (bound.rtp_timestamp + samples) % 2**32
-        reset = self.published is None or self.published[0].identity != mapping.identity
+        reset = self.muted or self.published[0].identity != mapping.identity
         self.device.schedule(max(0, reference), until, float(rtp), float(mapping.rate), reset)
         self.published = key
+        self.muted = False
 
 
 def play_timed(audio, rtsp, reader, packet_type=None):

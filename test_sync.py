@@ -143,7 +143,9 @@ class SharedClockTests(unittest.TestCase):
             native.schedule.assert_called_once()
             with patch('windows_sync.perf_counter_ns', side_effect=[local*2, local*2 + 2_000_000]):
                 output.update(anchor, mapping, local*2)
-            native.mute.assert_called_once_with()
+            native.mute.assert_called_once_with(True)
+            output.update(None, None, local*2)
+            self.assertEqual(native.mute.call_args_list, [call(True), call(False)])
             output.flush()
             native.flush.assert_called_once_with()
 
