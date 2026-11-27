@@ -16,6 +16,7 @@ struct Stats {
     signal_blocks: AtomicU64,
     rendered_frames: AtomicU64,
     missing_frames: AtomicU64,
+    unscheduled_frames: AtomicU64,
 }
 
 fn stream<T: SizedSample + FromSample<i16>>(
@@ -40,6 +41,12 @@ fn stream<T: SizedSample + FromSample<i16>>(
             stats
                 .missing_frames
                 .fetch_add(block.missing as u64, Relaxed);
+            let unscheduled = output.len() / channels - block.rendered - block.missing;
+            if unscheduled > 0 {
+                stats
+                    .unscheduled_frames
+                    .fetch_add(unscheduled as u64, Relaxed);
+            }
         },
         |error| eprintln!("AirPlay output device: {error}"),
         None,
@@ -173,6 +180,12 @@ impl Output {
             s.rendered_frames.load(Relaxed),
             s.missing_frames.load(Relaxed),
         )
+    }
+
+    /// Output frames outside a valid schedule, including before playback starts.
+    #[getter]
+    fn unscheduled_frames(&self) -> u64 {
+        self.stats.unscheduled_frames.load(Relaxed)
     }
 
     fn close(&mut self) {

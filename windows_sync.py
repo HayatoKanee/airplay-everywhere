@@ -1,6 +1,7 @@
 """Experimental PTP-anchored WASAPI playback for AirPlay 2 audio."""
 
 from collections import deque
+from dataclasses import dataclass
 from fractions import Fraction
 from ipaddress import IPv4Interface
 import os
@@ -18,6 +19,9 @@ from timing.timeline import NS, ClockIdentity, ClockMapping
 RECEIVE_DELAY_BUDGET_NS = 4_000_000
 CLOCK_BUDGET_NS = 15_000_000
 CLOCK_TIMEOUT_NS = 3 * NS
+MAX_CLOCK_SOURCES = 32
+HANDOFF_NS = 3 * NS
+RTP_CYCLE = 1 << 32
 SESSION_LOCK = Lock()
 
 
@@ -197,6 +201,15 @@ class ClockDiscipline:
         return None
 
 
+class PeerClock:
+    """Keep Sync/FollowUp pairs and the clock fit on a single network path."""
+
+    def __init__(self, master, domain, received):
+        self.follower = ClockDiscipline(master, domain)
+        self.matcher = SyncMatcher(capacity=32)
+        self.last_seen = received
+
+
 class GroupClock:
     """Follow the session's master without changing the Windows system clock."""
 
@@ -206,10 +219,9 @@ class GroupClock:
         self.local = str(interface.ip)
         self.peers = set()
         self.master = None
-        self.follower = None
-        self.matcher = SyncMatcher()
-        self.announcements = {}
-        self.observation = None
+        self.sources = {}
+        self.active = None
+        self.peer_change_until = 0
         self.pending = None
         self.delay_samples = deque(maxlen=8)
         self.sequence = 0
@@ -242,22 +254,29 @@ class GroupClock:
                 continue
             if peer in self.network and str(peer) != self.local and not peer.is_multicast:
                 peers.add(str(peer))
+        if self.peers and peers:
+            # SETPEERS and the new RTCP anchor can arrive on opposite sides of
+            # the old master's timeout. Arm local playout before it expires.
+            self.peer_change_until = perf_counter_ns() + CLOCK_TIMEOUT_NS + HANDOFF_NS
+        elif not peers:
+            self.peer_change_until = 0
         self.peers = peers
-        if self.observation and self.observation[0][0] not in peers:
-            self.reset(self.master)
+        self.sources = {key: state for key, state in self.sources.items() if key[0] in peers}
+        if self.active is not None and self.active not in self.sources:
+            self.select_source(None)
 
-    def reset(self, master):
-        self.master = master
-        self.follower = None
-        self.matcher = SyncMatcher()
-        self.announcements.clear()
-        self.observation = None
+    def changing_peers(self, now):
+        return now < self.peer_change_until
+
+    def select_source(self, source):
+        self.active = source
         self.pending = None
         self.delay_samples.clear()
 
     def select_master(self, master):
         if master != self.master:
-            self.reset(master)
+            self.master = master
+            self.select_source(None)
 
     def read(self, timeout):
         ready, _, _ = select.select(self.sockets, [], [], timeout)
@@ -268,41 +287,50 @@ class GroupClock:
                 except (BlockingIOError, ConnectionResetError):
                     break
                 received = perf_counter_ns()
-                if address in self.peers:
-                    self.receive(packet, address, received)
+                self.receive(packet, address, received)
 
     def receive(self, packet, address, received):
+        if address not in self.peers:
+            return
         try:
             message = parse_ptp(packet)
             source = (address, message.source, message.domain, message.transport)
             length = int.from_bytes(packet[2:4], 'big')
-            if message.kind == 11 and length >= 64:
-                if len(self.announcements) < 32 or source in self.announcements:
-                    self.announcements[source] = int.from_bytes(packet[53:61], 'big')
-            elif message.kind == 9 and length >= 54:
+            if message.kind == 9 and length >= 54:
                 self.delay_response(packet, message, source, received)
-            elif message.kind in (0, 8) and self.master is not None:
-                clock_id = self.announcements.get(source, int.from_bytes(message.source[:8], 'big'))
-                if clock_id != self.master:
-                    return
-                observation = self.matcher.feed(packet, received)
-                if observation is not None:
-                    self.observe(source, observation)
+                return
+            if message.kind not in (0, 8, 11) or (message.kind == 11 and length < 64):
+                return
+            state = self.sources.get(source)
+            if message.kind == 11:
+                master = int.from_bytes(packet[53:61], 'big')
+            elif state is None:
+                master = int.from_bytes(message.source[:8], 'big')
+            else:
+                master = state.follower.identity.master_id
+            if state is None or state.follower.identity.master_id != master:
+                if source == self.active:
+                    self.peer_change_until = received + CLOCK_TIMEOUT_NS + HANDOFF_NS
+                    self.select_source(None)
+                if state is None and len(self.sources) >= MAX_CLOCK_SOURCES:
+                    oldest = min((key for key in self.sources if key != self.active),
+                                 key=lambda key: self.sources[key].last_seen)
+                    del self.sources[oldest]
+                state = self.sources[source] = PeerClock(master, message.domain, received)
+            state.last_seen = received
+            if message.kind == 11:
+                return
+            observation = state.matcher.feed(packet, received)
+            if observation is None:
+                return
+            if master == self.master and self.active is None:
+                self.select_source(source)
+            delay = min(self.delay_samples) if source == self.active and self.delay_samples else RECEIVE_DELAY_BUDGET_NS // 2
+            if state.follower.observe(observation, delay) and source == self.active:
+                if self.pending is None or observation.received_ns - self.pending[2] >= NS:
+                    self.request_delay(source, observation)
         except ValueError:
             return
-
-    def observe(self, source, observation):
-        if self.observation and self.observation[0] != source:
-            if observation.received_ns - self.observation[1].received_ns < CLOCK_TIMEOUT_NS:
-                return
-            self.reset(self.master)
-        if self.follower is None:
-            self.follower = ClockDiscipline(self.master, observation.domain)
-        delay = min(self.delay_samples) if self.delay_samples else RECEIVE_DELAY_BUDGET_NS // 2
-        if self.follower.observe(observation, delay):
-            self.observation = source, observation
-            if self.pending is None or observation.received_ns - self.pending[2] >= NS:
-                self.request_delay(source, observation)
 
     def request_delay(self, source, observation):
         self.sequence = (self.sequence + 1) & 0xffff
@@ -331,31 +359,72 @@ class GroupClock:
             self.delay_samples.append(round(trip / 2))
 
     def mapping(self, now):
-        return self.follower.mapping(now) if self.follower is not None else None
+        current = self.sources[self.active].follower.mapping(now) if self.active is not None else None
+        if current is not None and current.uncertainty_ns <= CLOCK_BUDGET_NS:
+            return current
+        # Standby sources listen passively. Only the sender's named master may drive playback.
+        for source, state in self.sources.items():
+            if state.follower.identity.master_id == self.master:
+                candidate = state.follower.mapping(now)
+                if candidate is not None and candidate.uncertainty_ns <= CLOCK_BUDGET_NS:
+                    self.select_source(source)
+                    return candidate
+        return None
+
+def sample_delta(position, reference):
+    return (position - reference + RTP_CYCLE // 2) % RTP_CYCLE - RTP_CYCLE // 2
+
+
+@dataclass(frozen=True)
+class PlayoutSchedule:
+    mapping: ClockMapping
+    anchor: RealtimeAnchor | BufferedAnchor
+    reference_rtp: Fraction
+
+    def position(self, local_ns, sample_rate):
+        elapsed = (local_ns - self.mapping.local_ns) * self.mapping.rate
+        return (self.reference_rtp + elapsed * sample_rate / NS) % RTP_CYCLE
 
 
 class WasapiOutput:
-    """Publish a PTP/RTP mapping in the same clock domain as the native DAC callback."""
+    """Keep a continuous PCM cursor while the sender changes PTP timelines."""
 
     def __init__(self, audio):
         from airplay_audio import Output
 
         self.source_rate = audio.sample_rate
+        self.frame_bytes = 2 * audio.channel_count
         self.device = Output(audio.sample_rate, audio.channel_count)
         self.realtime_adjustment = -round(int(os.environ.get('AIRPLAY_WINDOWS_REALTIME_MS', '250'))
                                           * self.source_rate / 1000)
         self.clock_offset = 0
         self.calibrated_until = self.next_calibration = 0
-        self.published = None
+        self.schedule = self.last_command = None
+        self.valid_until = self.handoff_until = self.written = 0
+        self.pcm_runs = deque(maxlen=64)
         self.muted = True
         print(f'Timed AirPlay: Rust WASAPI {self.device.device_rate} Hz, stream {self.source_rate} Hz', flush=True)
 
+    def push(self, timestamp, pcm):
+        if not self.device.push(timestamp, pcm):
+            return False
+        frames = len(pcm) // self.frame_bytes
+        if frames:
+            self.written += frames
+            end = (timestamp + frames) % RTP_CYCLE
+            if self.pcm_runs and self.pcm_runs[-1][0] == timestamp:
+                frames += self.pcm_runs.pop()[1]
+            self.pcm_runs.append((end, min(frames, 3 * self.source_rate), self.written))
+        return True
+
     def flush(self):
         self.device.flush()
-        self.published = None
+        self.schedule = self.last_command = None
+        self.valid_until = self.handoff_until = self.written = 0
+        self.pcm_runs.clear()
         self.muted = True
 
-    def update(self, anchor, mapping, now):
+    def _calibrate(self, now):
         if now >= self.next_calibration:
             before = perf_counter_ns()
             device_ns = self.device.clock_ns()
@@ -367,35 +436,79 @@ class WasapiOutput:
             else:
                 self.next_calibration = after + NS // 100
 
-        if (not playing(anchor) or mapping is None or mapping.uncertainty_ns > CLOCK_BUDGET_NS
-                or now >= min(mapping.valid_until_ns, self.calibrated_until)):
-            if self.published is not None:
-                same_timeline = playing(anchor) and anchor.master_id == self.published[0].identity.master_id
-                if not self.muted or not same_timeline:
-                    self.device.mute(same_timeline)
-                self.muted = True
-                if not same_timeline:
-                    self.published = None
-            return
-
-        key = (mapping, anchor, self.calibrated_until)
-        if key == self.published and not self.muted:
-            return
+    def _timeline(self, anchor, mapping):
         if isinstance(anchor, RealtimeAnchor):
             bound = anchor.bind(mapping.identity, self.source_rate, sender_adjustment_samples=self.realtime_adjustment)
         else:
             bound = anchor.bind(mapping.identity, self.source_rate)
-        reference = mapping.local_ns + self.clock_offset
-        until = min(mapping.valid_until_ns, self.calibrated_until) + self.clock_offset
-        # Subtract the integer master-clock epochs before converting to fractional samples.
-        # A device clock may start at zero well after the latest PTP measurement.
-        elapsed = max(0, -reference)
-        samples = (mapping.master_ns - bound.master_ns + elapsed * mapping.rate) * self.source_rate / NS
-        rtp = (bound.rtp_timestamp + samples) % 2**32
-        reset = self.muted or self.published[0].identity != mapping.identity
-        self.device.schedule(max(0, reference), until, float(rtp), float(mapping.rate), reset)
-        self.published = key
-        self.muted = False
+        # Subtract integer epochs before converting the delta to fractional samples.
+        reference = bound.rtp_timestamp + Fraction((mapping.master_ns - bound.master_ns) * self.source_rate, NS)
+        return PlayoutSchedule(mapping, anchor, reference % RTP_CYCLE)
+
+    def _publish(self, schedule, until, reset):
+        until = min(until, self.calibrated_until)
+        command = (schedule, self.clock_offset, until)
+        if not reset and command == self.last_command:
+            return
+        reference = max(schedule.mapping.local_ns, -self.clock_offset)
+        self.device.schedule(reference + self.clock_offset, until + self.clock_offset,
+                             float(schedule.position(reference, self.source_rate)), float(schedule.mapping.rate), reset)
+        self.last_command = command
+        self.schedule, self.valid_until, self.muted = schedule, until, False
+
+    def _has_pcm(self, position):
+        # A gap in a future packet does not erase audio already queued for now.
+        for end, count, written in reversed(self.pcm_runs):
+            retained = 3 * self.source_rate - (self.written - written)
+            if retained <= 0:
+                break
+            if 1 <= sample_delta(end, position) <= min(count, retained):
+                return True
+        return False
+
+    def update(self, anchor, mapping, now, *, changing_peers=False):
+        self._calibrate(now)
+        old = self.schedule
+        active = playing(anchor)
+        switching = old is not None and active and old.mapping.identity.master_id != anchor.master_id
+        if (not active or mapping is None or mapping.identity.master_id != anchor.master_id
+                or mapping.uncertainty_ns > CLOCK_BUDGET_NS
+                or not mapping.local_ns <= now < min(mapping.valid_until_ns, self.calibrated_until)):
+            if old is None:
+                return
+            if active and (changing_peers or switching or self.handoff_until) and type(anchor) is type(old.anchor):
+                until = self.handoff_until or min(now + HANDOFF_NS, old.mapping.valid_until_ns + HANDOFF_NS)
+                if now < min(until, self.calibrated_until) and self._has_pcm(old.position(now, self.source_rate)):
+                    if not self.handoff_until:
+                        print('PTP: continuing buffered audio during clock handoff', flush=True)
+                    self.handoff_until = until
+                    self._publish(old, until, self.muted or now >= self.valid_until)
+                    return
+                if not self.muted:
+                    reason = ('holdover expired' if now >= until else 'device calibration expired'
+                              if now >= self.calibrated_until else 'no queued PCM at the playback position')
+                    print(f'PTP: clock handoff paused ({reason})', flush=True)
+            same_timeline = active and not switching
+            if not self.muted or not same_timeline:
+                self.device.mute(same_timeline)
+            self.muted = True
+            if not same_timeline:
+                self.schedule = None
+                self.handoff_until = 0
+            return
+
+        schedule = old if old and (old.mapping, old.anchor) == (mapping, anchor) else self._timeline(anchor, mapping)
+        reset = self.muted or now >= self.valid_until
+        if old is not None and schedule is not old:
+            difference = sample_delta(schedule.position(now, self.source_rate), old.position(now, self.source_rate))
+            reset |= abs(difference) * NS > self.source_rate * CLOCK_BUDGET_NS
+        if switching or self.handoff_until:
+            phase_ms = float(difference * 1000 / self.source_rate) if schedule is not old else 0.0
+            action = 're-anchored playback' if reset else 'clock handoff kept the PCM cursor'
+            print(f'PTP: {action} (phase difference {phase_ms:+.2f} ms)', flush=True)
+        self.handoff_until = 0
+        until = mapping.valid_until_ns + (HANDOFF_NS if changing_peers else 0)
+        self._publish(schedule, until, reset)
 
 
 def play_timed(audio, rtsp, reader, packet_type=None):
@@ -410,7 +523,7 @@ def play_timed(audio, rtsp, reader, packet_type=None):
     decoded = 0
     next_status = perf_counter_ns() + 5 * NS
     last_callbacks = last_signal = 0
-    last_missing = 0
+    last_missing = last_unscheduled = 0
     try:
         clock = GroupClock(os.environ['AIRPLAY_WINDOWS_LAN'])
         if packet_type is not None:
@@ -463,20 +576,23 @@ def play_timed(audio, rtsp, reader, packet_type=None):
             minimum_packets = 4 if packet_type is not None else 1
             can_decode = pending is None and playing(anchor) and audio.rtp_buffer.size() >= minimum_packets
             clock.read(0 if can_decode else 0.01)
-            mapping = clock.mapping(perf_counter_ns())
+            now = perf_counter_ns()
+            mapping = clock.mapping(now)
             if (mapping is not None) != locked:
                 locked = mapping is not None
                 print('PTP: shared clock acquired' if locked else 'PTP: shared clock lost', flush=True)
-            now = perf_counter_ns()
-            output.update(anchor, mapping, now)
+            output.update(anchor if clock.peers else None, mapping, now, changing_peers=clock.changing_peers(now))
             if now >= next_status and decoded:
                 callbacks, signal, _, missing = output.device.stats()
+                unscheduled = output.device.unscheduled_frames
                 callback_delta = callbacks - last_callbacks
                 signal_delta = signal - last_signal
                 missing_delta = missing - last_missing
                 print(f'Timed AirPlay: signal in {signal_delta}/{callback_delta} WASAPI blocks, '
-                      f'{missing_delta} missing PCM frames, PTP {"locked" if locked else "unavailable"}', flush=True)
+                      f'{missing_delta} missing PCM frames, {unscheduled - last_unscheduled} unscheduled output frames, '
+                      f'PTP {"locked" if locked else "unavailable"}', flush=True)
                 last_callbacks, last_signal, last_missing = callbacks, signal, missing
+                last_unscheduled = unscheduled
                 next_status = now + 5 * NS
             if not playing(anchor):
                 continue
@@ -493,7 +609,7 @@ def play_timed(audio, rtsp, reader, packet_type=None):
                     if not pcm:
                         continue
                     pending = (rtp.timestamp, pcm)
-                if not output.device.push(*pending):
+                if not output.push(*pending):
                     break
                 pending = None
                 decoded += 1

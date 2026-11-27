@@ -25,6 +25,53 @@ fn resamples_44100_to_48000_across_rtp_wrap() {
 }
 
 #[test]
+fn continuous_stereo_waveform_survives_a_clock_handoff_across_rtp_wrap() {
+    let origin = u32::MAX - 22_049;
+    let signal: Vec<i16> = (0..44_101)
+        .flat_map(|i| {
+            let phase = i as f64 * 997.0 * std::f64::consts::TAU / 44_100.0;
+            [
+                (phase.sin() * 12_000.0) as i16,
+                (phase.cos() * 12_000.0) as i16,
+            ]
+        })
+        .collect();
+    let packet = pcm(&signal);
+    for phase_offset in [0, 8] {
+        let (mut writer, mut output) = playout(44_100, 2, 48_000);
+        let (mut reference_writer, mut reference) = playout(44_100, 2, 48_000);
+        for stream in [&mut writer, &mut reference_writer] {
+            assert!(stream.push(origin, &packet).unwrap());
+            stream.schedule(Some(timing(origin)), true);
+        }
+        for block in 0..100 {
+            let dac_ns = block * 10_000_000;
+            if block == 50 {
+                writer.schedule(
+                    Some(Timing {
+                        reference_ns: dac_ns,
+                        ..timing(origin.wrapping_add(22_050 + phase_offset))
+                    }),
+                    false,
+                );
+            }
+            let mut actual = [0i16; 960];
+            let mut expected = [0i16; 960];
+            let result = output.render(&mut actual, 2, dac_ns);
+            reference.render(&mut expected, 2, dac_ns);
+            assert_eq!((result.rendered, result.missing), (480, 0));
+            if phase_offset == 0 || block < 50 {
+                assert_eq!(actual, expected);
+            } else if block == 50 {
+                // Even with a phase adjustment, the first stereo pair continues
+                // from the exact next sample instead of jumping eight samples.
+                assert_eq!(actual[..2], expected[..2]);
+            }
+        }
+    }
+}
+
+#[test]
 fn stereo_uses_front_channels_and_downmixes_for_mono() {
     let (mut writer, mut renderer) = playout(48_000, 2, 48_000);
     writer

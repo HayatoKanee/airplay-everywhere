@@ -37,14 +37,15 @@ On your iPhone, start a song, open **Control Center**, tap **AirPlay** in the pl
 
 ## Timing and troubleshooting
 
-Shared-clock mode follows the sender’s Precision Time Protocol (PTP) clock. The Rust audio callback uses the sound device’s playback timestamp to resample and schedule each block. When the clock expires, the receiver mutes until it can lock again.
+Shared-clock mode follows the sender’s Precision Time Protocol (PTP) clock. When you add a speaker, the receiver can switch immediately to a clock it has already observed. If the old clock expires while the group is changing, the sound device can keep playing buffered audio for up to three seconds while the new clock locks. The receiver compares both clocks at the same point in the music. When their targets agree within 15 ms, the Rust audio callback keeps the sample position continuous and gradually corrects the difference. A pause, a seek, or a gap in incoming audio can still interrupt playback.
 
 | What you see or hear | What to check |
 | --- | --- |
 | **书房** is missing from the AirPlay picker | Verify `-InterfaceAlias` is the adapter on the iPhone’s LAN. The receiver advertises on that adapter using Bonjour (mDNS). |
 | The receiver reports `PTP could not bind UDP 319/320` | Run `Get-NetUDPEndpoint -LocalPort 319,320` and check `OwningProcess`. The shared-clock receiver needs both ports during playback. |
 | Music takes a moment to start | AirPlay buffers ahead for grouped playback. In one iPhone session the sender requested 1.75 seconds. The default `-RealtimeCorrectionMs 250` brought the realtime target to about two seconds. |
-| The receiver connects but is silent | Check the Windows output device and the receiver terminal. `PTP: shared clock acquired` confirms clock lock. The periodic `missing PCM frames` count reports scheduled frames for which audio was unavailable. |
+| The receiver connects but is silent | Check the default Windows output device and look for `PTP: shared clock acquired` in the receiver terminal. |
+| Audio cuts out during a speaker change | `clock handoff kept the PCM cursor` means the receiver continued from the next sample. The five-second reports count `missing PCM frames` when audio data ran out and `unscheduled output frames` when no playback timing covered the output. The latter also counts startup and pauses. |
 
 Listening tests covered Apple Lossless (ALAC) and an iPhone playing to the PC and a second AirPlay 2 speaker together. In a logged iPhone session the Rust receiver converted 44.1 kHz audio for a 48 kHz Windows output. Across ten reporting intervals and 5,010 device callbacks it reported zero missing PCM frames. The receiver reacquired the shared clock after one loss of lock. Measuring the audible offset between rooms requires an acoustic recording.
 
@@ -60,7 +61,7 @@ cargo test --locked --manifest-path native/Cargo.toml
 .\.runtime\venv\Scripts\python.exe -m unittest -v test_sync
 ```
 
-To verify a real sound device, run the opt-in test. It sends half a second of silent stereo audio and checks how many frames the device callback rendered.
+The opt-in device tests send silent stereo PCM through the default sound device. They also feed the receiver two simulated PTP clocks, switch to a clock that needs to lock, then switch back to a ready clock. They check that every output frame in the handoff interval was scheduled and rendered.
 
 ```powershell
 $env:AIRPLAY_TEST_DEVICE = '1'
