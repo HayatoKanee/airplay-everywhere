@@ -15,7 +15,9 @@ if (-not (Test-Path -LiteralPath $receiverPython)) {
     if ($LASTEXITCODE -ne 0) { throw 'Creating the Python 3.12 environment failed.' }
 }
 
-& $receiverPython (Join-Path $PSScriptRoot 'prepare.py')
+$prepareArgs = @((Join-Path $PSScriptRoot 'prepare.py'))
+if ($SharedClock) { $prepareArgs += '--native' }
+& $receiverPython @prepareArgs
 if ($LASTEXITCODE -ne 0) { throw 'Preparing the receiver failed.' }
 if ($PrepareOnly) { return }
 

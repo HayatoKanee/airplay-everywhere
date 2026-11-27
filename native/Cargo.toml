@@ -1,0 +1,16 @@
+[package]
+name = "airplay-audio"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "airplay_audio"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cpal = "0.18.2"
+pyo3 = { version = "0.30.1", features = ["abi3-py312", "generate-import-lib"] }
+rtrb = "0.3.6"
+triple_buffer = "9.0.1"

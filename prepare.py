@@ -1,6 +1,8 @@
 """Prepare the pinned AirPlay receiver and Windows playback fixes locally."""
 
+import argparse
 import hashlib
+from importlib.util import find_spec
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
@@ -38,7 +40,20 @@ def unpack(url, digest, expected_dir, destination):
                 target.write_bytes(source.read(member))
 
 
-def prepare():
+def prepare_native():
+    source = ROOT / 'native'
+    digest = hashlib.sha256()
+    for path in (source / 'Cargo.toml', source / 'Cargo.lock', source / 'pyproject.toml', *sorted((source / 'src').rglob('*.rs'))):
+        digest.update(path.relative_to(source).as_posix().encode() + b'\0' + path.read_bytes())
+    marker = Path(sys.prefix) / '.airplay-audio-build'
+    if find_spec('airplay_audio') and marker.is_file() and marker.read_text() == digest.hexdigest():
+        return
+    subprocess.run([sys.executable, '-m', 'pip', '--isolated', '--disable-pip-version-check',
+                    'install', '--no-deps', '--force-reinstall', str(source)], check=True)
+    marker.write_text(digest.hexdigest(), encoding='ascii')
+
+
+def prepare(*, native=False):
     RUNTIME.mkdir(exist_ok=True)
     reference = RUNTIME / REFERENCE
     if not (reference / 'packaging' / 'apply_patches.py').is_file():
@@ -54,6 +69,8 @@ def prepare():
     # Let pip check the active interpreter, including after a venv is recreated.
     subprocess.run([sys.executable, '-m', 'pip', '--isolated', '--disable-pip-version-check',
                     'install', '--quiet', '-r', str(requirements)], check=True)
+    if native:
+        prepare_native()
 
     from integrate import patch_receiver
 
@@ -74,4 +91,6 @@ def prepare():
 
 
 if __name__ == '__main__':
-    prepare()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--native', action='store_true', help='Build the Rust shared-clock audio output')
+    prepare(native=parser.parse_args().native)

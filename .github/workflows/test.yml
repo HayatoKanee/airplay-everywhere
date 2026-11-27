@@ -1,0 +1,38 @@
+name: Audio tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install ALSA development headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y libasound2-dev
+      - run: rustup update stable --no-self-update
+      - run: rustup component add rustfmt clippy --toolchain stable
+      - run: cargo +stable fmt --manifest-path native/Cargo.toml --check
+      - run: cargo +stable clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo +stable test --manifest-path native/Cargo.toml --locked
+      - name: Build and import the native extension
+        if: runner.os != 'Windows'
+        run: |
+          python -m pip install ./native
+          python -c "from airplay_audio import Output"
+      - name: Test the Windows receiver
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\Start.ps1 -SharedClock -PrepareOnly
+          .\.runtime\venv\Scripts\python.exe -m unittest -v test_sync

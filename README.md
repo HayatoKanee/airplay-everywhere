@@ -4,7 +4,7 @@ AirPlay to the devices you already own. This first version turns a Windows PC an
 
 ## Run on Windows
 
-Use 64-bit Python 3.12 and a Windows audio output device. Connect the PC and the sender to the same local network. Run these commands in PowerShell.
+Use 64-bit Python 3.12 and a Windows audio output device. Shared-clock mode also needs stable Rust and a linker for the first build. On a standard Windows installation, rustup uses the Microsoft C++ Build Tools. Connect the PC and the sender to the same local network. [Rust installation](https://www.rust-lang.org/tools/install)
 
 ```powershell
 git clone https://github.com/HayatoKanee/airplay-everywhere.git
@@ -15,24 +15,35 @@ Get-NetAdapter -Physical
 
 Replace `Ethernet` with the adapter name printed on your PC, such as `Wi-Fi` or `以太网`. Open the AirPlay picker on the iPhone and select **书房**. For multiroom playback, select a second AirPlay 2 speaker in the same picker.
 
-The first run downloads the pinned receiver sources and installs the Python dependencies in `.runtime`. The receiver uses the default Windows audio output. Keep the terminal open while playing and press Ctrl+C to stop. To change the advertised name, add `-Name 'Living Room'`. If you have multiple Python installations, pass the path to Python 3.12 with `-Python`.
+The first run downloads the pinned receiver sources and installs the Python dependencies in `.runtime`. Shared-clock mode builds the Rust extension and reuses it on subsequent launches. The receiver uses the default Windows audio output. Keep the terminal open while playing and press Ctrl+C to stop. To change the advertised name, add `-Name 'Living Room'`. If you have multiple Python installations, pass the path to Python 3.12 with `-Python`.
 
 ## Playback and synchronization
 
-`-SharedClock` follows the sender's PTP clock and RTP anchors. The WASAPI callback schedules samples against the sound device's output clock and adjusts the playback rate as the clocks drift. A missing or expired clock mapping mutes this mode until timing returns. Omit `-SharedClock` to use the receiver's baseline playback path.
+`-SharedClock` follows the sender's PTP clock and RTP anchors. Python handles the AirPlay session and hands decoded PCM to a bounded Rust queue. The Rust callback schedules and resamples audio against the sound device's reported playback time. An expired clock mapping mutes output until timing returns. Omit `-SharedClock` to use the baseline playback path.
 
 A Windows hardware test received 44.1 kHz ALAC from an iPhone, played it through a 48 kHz output, and joined a second AirPlay 2 speaker. The sender requested a 1.75-second buffer. The default `-RealtimeCorrectionMs 250` brought the target delay to about two seconds in that session. Absolute acoustic alignment between speakers still needs a microphone measurement.
 
 ## Development
 
-Prepare the runtime and run the local regression tests without starting a second receiver.
+The Rust tests exercise RTP wraparound, resampling, buffer pressure, packet gaps, flushes and clock drift. Install Python 3.12 on the system path for the PyO3 test executable. The receiver integration suite uses the prepared Windows runtime.
 
 ```powershell
-.\Start.ps1 -PrepareOnly
+cargo test --locked --manifest-path native/Cargo.toml
+.\Start.ps1 -SharedClock -PrepareOnly
 .\.runtime\venv\Scripts\python.exe -m unittest -v test_sync
 ```
 
-`receiver.py` selects the interface and loads the persistent receiver identity. `windows_sync.py` manages session ownership, PTP timing, PCM buffering and WASAPI playback. `prepare.py` verifies both source archives by SHA-256 and applies the integration changes in `integrate.py`. The virtual environment, downloaded sources, logs and pairing data live under `.runtime`.
+To exercise the default sound device, run the opt-in test below. It queues half a second of silent stereo PCM at 44.1 kHz and checks the device actually rendered it. The release benchmark measures the PCM queue and renderer with synthetic input.
+
+```powershell
+$env:AIRPLAY_TEST_DEVICE = '1'
+.\.runtime\venv\Scripts\python.exe -m unittest -v test_sync.DeviceTests
+cargo test --locked --release --manifest-path native/Cargo.toml time_stereo_pcm -- --ignored --nocapture
+```
+
+`receiver.py` selects the interface and loads the receiver identity. `windows_sync.py` manages sessions, follows PTP and maps the local monotonic clock to the device clock. `native/src/playout.rs` contains the PCM queue, interpolation and phase correction. `native/src/lib.rs` connects the renderer to CPAL and exposes it to Python. GitHub Actions exercises the native module on Windows, macOS and Linux and the receiver integration on Windows.
+
+`prepare.py` verifies both source archives by SHA-256 and applies the changes in `integrate.py`. The virtual environment, downloaded sources, logs and pairing data live under `.runtime`.
 
 ## Credits and license
 

@@ -108,13 +108,16 @@ def patch_receiver(root):
     audio_file = root / 'ap2' / 'connections' / 'audio.py'
     audio = audio_file.read_text(encoding='utf-8')
     audio = replace_once(audio, 'import pyaudio', 'import pyaudio\nimport windows_sync')
-    audio = replace_once(audio, '        self.sink = self.pa.open(format=self.pa.get_format_from_width(2),\n', '''        if windows_sync.enabled() and self.streamtype in (96, 103):
-            self.windows_output = windows_sync.WasapiOutput(self)
-            self.sink = self.windows_output.stream
-        else:
+    audio = replace_once(audio, '        self.pa = pyaudio.PyAudio()\n', '''        timed = windows_sync.enabled() and self.streamtype in (96, 103)
+        if not timed:
+            self.pa = pyaudio.PyAudio()
             self.sink = self.pa.open(format=pyaudio.paInt16, channels=self.channel_count,
                                      rate=self.sample_rate, output=True, frames_per_buffer=4096)
-''', through='                                 )\n')
+''', through='            exit()\n')
+    audio = replace_once(audio, '        audioDevicelatency = ', '''        if timed:
+            self.windows_output = windows_sync.WasapiOutput(self)
+            return
+        audioDevicelatency = ''')
     other_audio, buffered_class, buffered = audio.partition('class AudioBuffered(Audio):')
     if not buffered_class:
         raise ValueError('Cannot locate upstream buffered audio')
@@ -132,5 +135,9 @@ def patch_receiver(root):
     buffered = replace_once(buffered, '    def play(self, rtspconn, serverconn):\n',
                             '    def play(self, rtspconn, serverconn):\n'
                             '        if windows_sync.enabled():\n'
+                            '            self.init_audio_sink()\n'
                             '            return windows_sync.play_timed(self, rtspconn, serverconn)\n')
+    buffered = replace_once(buffered, '        self.init_audio_sink()\n\n        conn, addr = self.socket.accept()',
+                            '        if not windows_sync.enabled():\n'
+                            '            self.init_audio_sink()\n\n        conn, addr = self.socket.accept()')
     audio_file.write_text(other_audio + buffered_class + buffered, encoding='utf-8')

@@ -1,29 +1,23 @@
 """Experimental PTP-anchored WASAPI playback for AirPlay 2 audio."""
 
-from array import array
 from collections import deque
 from fractions import Fraction
 from ipaddress import IPv4Interface
-from math import floor
 import os
 import select
 import socket
 import struct
 from threading import Lock
-from time import perf_counter_ns, sleep
-
-import pyaudio
+from time import perf_counter_ns
 
 from timing.anchors import BufferedAnchor, RealtimeAnchor
-from timing.output_clock import OutputClock
 from timing.ptp import SyncMatcher, parse_ptp
-from timing.timeline import NS, ClockIdentity, ClockMapping, TimingUnavailable, rtp_delta
+from timing.timeline import NS, ClockIdentity, ClockMapping
 
 
 RECEIVE_DELAY_BUDGET_NS = 4_000_000
 CLOCK_BUDGET_NS = 15_000_000
 CLOCK_TIMEOUT_NS = 3 * NS
-RTP_CYCLE = 2**32
 SESSION_LOCK = Lock()
 
 
@@ -340,174 +334,67 @@ class GroupClock:
         return self.follower.mapping(now) if self.follower is not None else None
 
 
-class PcmBuffer:
-    def __init__(self, channels, capacity):
-        self.channels = channels
-        self.capacity = capacity
-        self.chunks = deque()
-        self.frames = 0
-        self.missing_frames = 0
-        self.lock = Lock()
-
-    def clear(self):
-        with self.lock:
-            self.chunks.clear()
-            self.frames = 0
-
-    def append(self, timestamp, pcm):
-        samples = memoryview(pcm).cast('h')
-        count = len(samples) // self.channels
-        with self.lock:
-            self.chunks.append((timestamp, samples))
-            self.frames += count
-
-    def take(self, timestamp, count):
-        channels = self.channels
-        result = array('h', [0]) * (count * channels)
-        copied = 0
-        with self.lock:
-            while self.chunks:
-                start, samples = self.chunks[0]
-                size = len(samples) // channels
-                if rtp_delta(start, timestamp) + size > 0:
-                    break
-                self.chunks.popleft()
-                self.frames -= size
-            for start, samples in self.chunks:
-                offset = rtp_delta(start, timestamp)
-                lo = max(0, offset)
-                hi = min(count, offset + len(samples) // channels)
-                if lo < hi:
-                    memoryview(result)[lo * channels:hi * channels] = samples[(lo - offset) * channels:(hi - offset) * channels]
-                    copied += hi - lo
-                if offset >= count:
-                    break
-        self.missing_frames += max(0, count - copied)
-        return result
-
-    def render(self, anchor_rtp, source_position, step, frames):
-        first = floor(source_position)
-        fractional = source_position - first
-        needed = floor(fractional + (frames - 1) * step) + 2
-        source = self.take((anchor_rtp + first) & 0xffffffff, needed)
-        channels = self.channels
-        output = array('h', [0]) * (frames * channels)
-        for frame in range(frames):
-            position = fractional + frame * step
-            index = int(position)
-            weight = position - index
-            for channel in range(channels):
-                a = source[index * channels + channel]
-                b = source[(index + 1) * channels + channel]
-                output[frame * channels + channel] = round(a + weight * (b - a))
-        return output.tobytes()
-
-
-class PlayoutCursor:
-    """Keep the PCM phase continuous between hardware callbacks."""
-
-    def __init__(self, source_rate, output_rate):
-        self.source_rate = source_rate
-        self.nominal_step = source_rate / output_rate
-        self.reset()
-
-    def reset(self):
-        self.next_sample = None
-        self.phase_error = 0.0
-
-    def block(self, target, clock_rate, frames):
-        if self.next_sample is None:
-            if target is None:
-                return None
-            self.next_sample = target % RTP_CYCLE
-        elif target is not None:
-            difference = (target - self.next_sample + RTP_CYCLE / 2) % RTP_CYCLE - RTP_CYCLE / 2
-            self.phase_error += 0.02 * (difference - self.phase_error)
-
-        # DAC timestamp estimates may jitter between callbacks. Correct the
-        # average error over seconds without inserting a gap or skipping PCM.
-        adjustment = max(-0.002, min(0.002, self.phase_error / (4 * self.source_rate)))
-        step = self.nominal_step * (float(clock_rate) + adjustment)
-        position = self.next_sample
-        self.next_sample = (position + frames * step) % RTP_CYCLE
-        return position, step
-
-
 class WasapiOutput:
+    """Publish a PTP/RTP mapping in the same clock domain as the native DAC callback."""
+
     def __init__(self, audio):
+        from airplay_audio import Output
+
         self.source_rate = audio.sample_rate
-        self.channels = audio.channel_count
-        self.pcm = PcmBuffer(self.channels, audio.sample_rate * 3)
-        self.schedule = None
-        self.calibration = None
-        self.next_calibration = 0
-        self.callback_count = 0
-        self.signal_blocks = 0
-        self.realtime_adjustment = -round(int(os.environ.get('AIRPLAY_WINDOWS_REALTIME_MS', '250')) * self.source_rate / 1000)
-        host = audio.pa.get_host_api_info_by_type(pyaudio.paWASAPI)
-        device = audio.pa.get_device_info_by_index(host['defaultOutputDevice'])
-        self.rate = int(device['defaultSampleRate'])
-        self.cursor = PlayoutCursor(self.source_rate, self.rate)
-        self.last_identity = None
-        self.stream = audio.pa.open(format=pyaudio.paInt16, rate=self.rate, channels=self.channels,
-                                    output=True, output_device_index=device['index'],
-                                    frames_per_buffer=480, stream_callback=self.callback)
-        print(f'Timed AirPlay: WASAPI {self.rate} Hz, stream {self.source_rate} Hz', flush=True)
+        self.device = Output(audio.sample_rate, audio.channel_count)
+        self.realtime_adjustment = -round(int(os.environ.get('AIRPLAY_WINDOWS_REALTIME_MS', '250'))
+                                          * self.source_rate / 1000)
+        self.clock_offset = 0
+        self.calibrated_until = self.next_calibration = 0
+        self.published = None
+        print(f'Timed AirPlay: Rust WASAPI {self.device.device_rate} Hz, stream {self.source_rate} Hz', flush=True)
+
+    def flush(self):
+        self.device.flush()
+        self.published = None
 
     def update(self, anchor, mapping, now):
         if now >= self.next_calibration:
-            self.next_calibration = now + NS // 4
             before = perf_counter_ns()
-            stream_time = self.stream.get_time()
+            device_ns = self.device.clock_ns()
             after = perf_counter_ns()
-            try:
-                self.calibration = OutputClock.calibrate(before, stream_time, after, generation=0)
-            except (TimingUnavailable, ValueError):
-                pass
-        if not playing(anchor) or mapping is None or mapping.uncertainty_ns > CLOCK_BUDGET_NS:
-            self.schedule = None
-        else:
-            if isinstance(anchor, RealtimeAnchor):
-                bound = anchor.bind(mapping.identity, self.source_rate,
-                                    sender_adjustment_samples=self.realtime_adjustment)
+            if after - before <= 1_000_000:
+                self.clock_offset = device_ns - (before + after) // 2
+                self.calibrated_until = after + NS
+                self.next_calibration = after + NS // 4
             else:
-                bound = anchor.bind(mapping.identity, self.source_rate)
-            self.schedule = (bound, mapping, self.calibration)
+                self.next_calibration = after + NS // 100
 
-    def callback(self, _data, frames, timing, _status):
-        self.callback_count += 1
-        schedule = self.schedule
-        if schedule is not None:
-            anchor, mapping, calibration = schedule
-            if mapping.identity != self.last_identity:
-                self.cursor.reset()
-                self.last_identity = mapping.identity
+        if (not playing(anchor) or mapping is None or mapping.uncertainty_ns > CLOCK_BUDGET_NS
+                or now >= min(mapping.valid_until_ns, self.calibrated_until)):
+            if self.published is not None:
+                self.device.mute()
+                self.published = None
+            return
 
-            now = perf_counter_ns()
-            if now < mapping.valid_until_ns:
-                target = None
-                if calibration is not None:
-                    try:
-                        dac = calibration.dac_time(timing['output_buffer_dac_time'], now_ns=now, generation=0,
-                                                   max_uncertainty_ns=2_000_000)
-                        if mapping.local_ns <= dac < mapping.valid_until_ns:
-                            master = mapping.master_ns + (dac - mapping.local_ns) * mapping.rate
-                            target = anchor.rtp_timestamp + float((master - anchor.master_ns) * self.source_rate / NS)
-                    except (TimingUnavailable, ValueError):
-                        pass
-
-                block = self.cursor.block(target, mapping.rate, frames)
-                if block is not None:
-                    position, step = block
-                    pcm = self.pcm.render(0, position, step, frames)
-                    self.signal_blocks += any(pcm)
-                    return pcm, pyaudio.paContinue
-        self.cursor.reset()
-        return bytes(frames * self.channels * 2), pyaudio.paContinue
+        key = (mapping, anchor, self.calibrated_until)
+        if key == self.published:
+            return
+        if isinstance(anchor, RealtimeAnchor):
+            bound = anchor.bind(mapping.identity, self.source_rate, sender_adjustment_samples=self.realtime_adjustment)
+        else:
+            bound = anchor.bind(mapping.identity, self.source_rate)
+        reference = mapping.local_ns + self.clock_offset
+        until = min(mapping.valid_until_ns, self.calibrated_until) + self.clock_offset
+        # Subtract the integer master-clock epochs before converting to fractional samples.
+        # A device clock may start at zero well after the latest PTP measurement.
+        elapsed = max(0, -reference)
+        samples = (mapping.master_ns - bound.master_ns + elapsed * mapping.rate) * self.source_rate / NS
+        rtp = (bound.rtp_timestamp + samples) % 2**32
+        reset = self.published is None or self.published[0].identity != mapping.identity
+        self.device.schedule(max(0, reference), until, float(rtp), float(mapping.rate), reset)
+        self.published = key
 
 
 def play_timed(audio, rtsp, reader, packet_type=None):
-    """Decode on the player thread and schedule samples on the WASAPI callback."""
+    """Decode on the player thread and feed the native output queue."""
+    output = audio.windows_output
+    pending = None
     clock = None
     anchor = None
     last_realtime = None
@@ -522,7 +409,6 @@ def play_timed(audio, rtsp, reader, packet_type=None):
         if packet_type is not None:
             audio.socket.setblocking(False)
         while True:
-            output = getattr(audio, 'windows_output', None)
             if packet_type is not None:
                 incoming = getattr(audio, 'windows_realtime_anchor', None)
                 if incoming != last_realtime:
@@ -555,9 +441,8 @@ def play_timed(audio, rtsp, reader, packet_type=None):
                 elif message == 'pause' or message.startswith(('flush_from_until_seq', 'flush_seq_rtptime')):
                     anchor = None
                     last_sequence = None
-                    if output is not None:
-                        output.schedule = None
-                        output.pcm.clear()
+                    pending = None
+                    output.flush()
                     if message.startswith('flush_from_until_seq'):
                         reader.send(message)
                     elif message.startswith('flush_seq_rtptime'):
@@ -569,44 +454,44 @@ def play_timed(audio, rtsp, reader, packet_type=None):
             if audio.socket.fileno() < 0:
                 return
             minimum_packets = 4 if packet_type is not None else 1
-            can_decode = output is not None and audio.rtp_buffer.size() >= minimum_packets
+            can_decode = pending is None and playing(anchor) and audio.rtp_buffer.size() >= minimum_packets
             clock.read(0 if can_decode else 0.01)
             mapping = clock.mapping(perf_counter_ns())
             if (mapping is not None) != locked:
                 locked = mapping is not None
                 print('PTP: shared clock acquired' if locked else 'PTP: shared clock lost', flush=True)
-            if output is None:
-                continue
             now = perf_counter_ns()
             output.update(anchor, mapping, now)
             if now >= next_status and decoded:
-                callback_delta = output.callback_count - last_callbacks
-                signal_delta = output.signal_blocks - last_signal
-                missing_delta = output.pcm.missing_frames - last_missing
+                callbacks, signal, _, missing = output.device.stats()
+                callback_delta = callbacks - last_callbacks
+                signal_delta = signal - last_signal
+                missing_delta = missing - last_missing
                 print(f'Timed AirPlay: signal in {signal_delta}/{callback_delta} WASAPI blocks, '
                       f'{missing_delta} missing PCM frames, PTP {"locked" if locked else "unavailable"}', flush=True)
-                last_callbacks, last_signal = output.callback_count, output.signal_blocks
-                last_missing = output.pcm.missing_frames
+                last_callbacks, last_signal, last_missing = callbacks, signal, missing
                 next_status = now + 5 * NS
-            if not playing(anchor) or output.pcm.frames >= output.pcm.capacity:
-                sleep(0.005)
+            if not playing(anchor):
                 continue
             for _ in range(8):
-                if audio.rtp_buffer.size() < minimum_packets:
+                if pending is None:
+                    if audio.rtp_buffer.size() < minimum_packets:
+                        break
+                    rtp = audio.rtp_buffer.pop() if last_sequence is None else audio.rtp_buffer.pop_next(last_sequence)
+                    if rtp is None:
+                        break
+                    if packet_type is not None:
+                        last_sequence = rtp.sequence_no
+                    pcm = audio.process(rtp)
+                    if not pcm:
+                        continue
+                    pending = (rtp.timestamp, pcm)
+                if not output.device.push(*pending):
                     break
-                rtp = audio.rtp_buffer.pop() if last_sequence is None else audio.rtp_buffer.pop_next(last_sequence)
-                if rtp is None:
-                    break
-                pcm = audio.process(rtp)
-                if pcm:
-                    output.pcm.append(rtp.timestamp, pcm)
-                    decoded += 1
-                    if decoded == 1:
-                        print('Timed AirPlay: decoded first audio packet', flush=True)
-                if packet_type is not None:
-                    last_sequence = rtp.sequence_no
-                if output.pcm.frames >= output.pcm.capacity:
-                    break
+                pending = None
+                decoded += 1
+                if decoded == 1:
+                    print('Timed AirPlay: decoded first audio packet', flush=True)
     except EOFError:
         pass
     except OSError as error:
@@ -615,7 +500,4 @@ def play_timed(audio, rtsp, reader, packet_type=None):
     finally:
         if clock is not None:
             clock.close()
-        output = getattr(audio, 'windows_output', None)
-        if output is not None:
-            output.stream.close()
-            audio.pa.terminate()
+        output.device.close()
