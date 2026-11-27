@@ -15,6 +15,8 @@ def patch_receiver(root):
     entry = root / 'ap2-receiver.py'
     source = entry.read_text(encoding='utf-8')
     source = replace_once(source, 'import netifaces as ni', 'import subprocess\nimport receiver as ni\nimport windows_sync')
+    source = replace_once(source, '''server=f"{mac.replace(':', '')}@{receiver_name}._airplay.local."''',
+                          '''server=f"airplay-{mac.replace(':', '')}.local."''')
     # An explicitly supplied name must win even if it matches the upstream default.
     source = replace_once(source, 'default="myap2"', 'default=None')
     source = replace_once(source, '    if DISABLE_VM:\n        volume = 0\n    else:\n        volume = get_volume()\n',
@@ -116,6 +118,20 @@ def patch_receiver(root):
                                     '            windows_sync.update_peers(self, plist)')
         source = before + start + peer_handler + stop + after
     entry.write_text(source, encoding='utf-8')
+
+    utils_file = root / 'ap2' / 'utils.py'
+    utils = utils_file.read_text(encoding='utf-8')
+    utils = replace_once(utils, '        from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume',
+                         '        from comtypes import COMError\n'
+                         '        from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume')
+    utils = replace_once(utils, '    for s in AudioUtilities.GetAllSessions():\n', '''    try:
+        sessions = AudioUtilities.GetAllSessions()
+    except COMError:
+        # A Windows machine can start the receiver before an output device is attached.
+        return None
+    for s in sessions:
+''')
+    utils_file.write_text(utils, encoding='utf-8')
 
     audio_file = root / 'ap2' / 'connections' / 'audio.py'
     audio = audio_file.read_text(encoding='utf-8')

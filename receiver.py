@@ -12,6 +12,12 @@ import psutil
 
 
 AF_INET, AF_INET6, AF_LINK = socket.AF_INET, socket.AF_INET6, psutil.AF_LINK
+MAX_NAME_BYTES = 63  # A DNS-SD service instance occupies one DNS label.
+
+
+def default_name():
+    hostname = socket.gethostname().split('.', 1)[0] or 'AirPlay'
+    return hostname.encode('utf-8')[:MAX_NAME_BYTES].decode('utf-8', errors='ignore')
 
 
 def interfaces():
@@ -30,11 +36,13 @@ def ifaddresses(name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('interface')
-    parser.add_argument('name', nargs='?', default=socket.gethostname().split('.')[0],
+    parser.add_argument('name', nargs='?', default=default_name(),
                         help='AirPlay display name (default: computer name)')
     parser.add_argument('--shared-clock', action='store_true')
     parser.add_argument('--realtime-correction-ms', type=int, default=250)
     args = parser.parse_args()
+    if not 1 <= len(args.name.encode('utf-8')) <= MAX_NAME_BYTES:
+        parser.error(f'AirPlay display names must be between 1 and {MAX_NAME_BYTES} UTF-8 bytes.')
     adapters = psutil.net_if_addrs()
     address = next((a for a in adapters.get(args.interface, ()) if a.family == AF_INET), None)
     if address is None or not address.netmask:

@@ -32,7 +32,7 @@ On your iPhone, start a song, open **Control Center** and tap **AirPlay** in the
 
 | To do this | Use this option |
 | --- | --- |
-| Change the name in the AirPlay picker | Add `-Name 'Living Room'`. |
+| Change the name in the AirPlay picker | Add `-Name 'Living Room'`. Room names can include spaces and Unicode characters, up to 63 UTF-8 bytes. [DNS-SD naming](https://www.rfc-editor.org/rfc/rfc6763.html#section-4.1.1) |
 | Try single-speaker playback with Python and PyAudio | Omit `-SharedClock`. This mode runs without Rust. |
 | Choose a specific Python 3.12 installation | On first setup, pass `-Python` with the full path to `python.exe`. |
 | Prepare the shared-clock receiver and exit | Run `.\Start.ps1 -SharedClock -PrepareOnly`. |

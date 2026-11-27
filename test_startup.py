@@ -11,11 +11,17 @@ import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 import unittest
+from unittest.mock import patch
 
 import psutil
+from receiver import default_name
 
 
 class StartupTests(unittest.TestCase):
+    def test_long_hostname_ends_on_a_complete_utf8_character(self):
+        with patch('receiver.socket.gethostname', return_value='é' * 32 + '.local'):
+            self.assertEqual(default_name(), 'é' * 31)
+
     def test_receiver_reports_default_and_explicit_names(self):
         project = Path(__file__).resolve().parent
         runtime = project / '.runtime'
@@ -36,8 +42,8 @@ class StartupTests(unittest.TestCase):
             shutil.copy2(project / 'receiver.py', root)
             shutil.copy2(checkout / 'ap2-receiver.py', stub)
             imports = os.pathsep.join(map(str, (project, checkout, runtime / 'Airplay2PC-0.1.1')))
-            for names in ([], ['myap2'], ['Music Room 音乐室']):
-                expected = names[0] if names else socket.gethostname().split('.')[0]
+            for names in ([], ['myap2'], ['Music Room 音乐室'], ['乐' * 21]):
+                expected = names[0] if names else default_name()
                 with self.subTest(name=expected), (root / 'output.log').open('w+b') as log:
                     process = subprocess.Popen([sys.executable, str(root / 'receiver.py'), interface, *names,
                                                 '--shared-clock'], cwd=root, env={**os.environ, 'PYTHONPATH': imports},
