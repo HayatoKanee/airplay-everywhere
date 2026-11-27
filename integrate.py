@@ -15,6 +15,12 @@ def patch_receiver(root):
     entry = root / 'ap2-receiver.py'
     source = entry.read_text(encoding='utf-8')
     source = replace_once(source, 'import netifaces as ni', 'import receiver as ni\nimport windows_sync')
+    source = replace_once(source, '    zeroconf = Zeroconf(ip_version=IPVersion.V4Only)\n',
+                          '''    if MDNS_OBJ:
+        zeroconf = MDNS_OBJ[0]
+    else:
+        zeroconf = Zeroconf(interfaces=[IPV4], ip_version=IPVersion.V4Only)
+''')
     source = replace_once(source, '    def dispatch(self):\n', '''    def finish(self):
         try:
             super().finish()

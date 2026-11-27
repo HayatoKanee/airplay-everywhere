@@ -1,4 +1,6 @@
 import array
+from contextlib import chdir
+import importlib.util
 import os
 from pathlib import Path
 import struct
@@ -12,6 +14,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / '.runtime' / 'Airplay2P
 from windows_sync import (
     GroupClock, PcmBuffer, PlayoutCursor, RTP_CYCLE, end_session, open_stream, play_timed, realtime_anchor,
 )
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_status_updates_reuse_the_selected_interface(self):
+        runtime = Path(__file__).resolve().parent / '.runtime'
+        checkout = runtime / (runtime / 'active-receiver.txt').read_text().strip()
+        spec = importlib.util.spec_from_file_location('prepared_receiver', checkout / 'ap2-receiver.py')
+        receiver = importlib.util.module_from_spec(spec)
+        # Upstream creates its log files on import.
+        with chdir(runtime), patch.object(sys, 'path', [str(checkout), *sys.path]):
+            spec.loader.exec_module(receiver)
+        receiver.IPV4 = '192.0.2.1'
+        receiver.SCR_LOG = Mock()
+        receiver.mdns_props = {}
+        receiver.Zeroconf = Mock()
+        args = ('02:00:00:00:00:01', 'Study', [bytes((192, 0, 2, 1))])
+        receiver.MDNS_OBJ = receiver.register_mdns(*args)
+        service, _ = receiver.register_mdns(*args)
+        receiver.Zeroconf.assert_called_once_with(interfaces=[receiver.IPV4], ip_version=receiver.IPVersion.V4Only)
+        service.register_service.assert_called_once()
+        service.update_service.assert_called_once()
 
 
 class SharedClockTests(unittest.TestCase):
