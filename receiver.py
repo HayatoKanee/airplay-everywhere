@@ -1,4 +1,4 @@
-"""Run the pinned receiver on one Windows IPv4 LAN adapter."""
+"""Run the AirPlay audio receiver on an IPv4 LAN interface."""
 
 import argparse
 import os
@@ -30,7 +30,8 @@ def ifaddresses(name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('interface')
-    parser.add_argument('name')
+    parser.add_argument('name', nargs='?', default=socket.gethostname().split('.')[0],
+                        help='AirPlay display name (default: computer name)')
     parser.add_argument('--shared-clock', action='store_true')
     parser.add_argument('--realtime-correction-ms', type=int, default=250)
     args = parser.parse_args()
@@ -43,7 +44,7 @@ def main():
     receiver_dir = (runtime / (runtime / 'active-receiver.txt').read_text().strip()).resolve()
     entry = receiver_dir / 'ap2-receiver.py'
     if receiver_dir.parent != runtime or not entry.is_file():
-        raise RuntimeError('Invalid receiver checkout. Run Start.ps1 -PrepareOnly.')
+        raise RuntimeError('Receiver is not prepared. Run prepare.py in the project virtual environment.')
     sys.path[:0] = [str(receiver_dir), str(runtime / 'Airplay2PC-0.1.1')]
     session_dir = runtime / 'session'
     (session_dir / 'pairings').mkdir(parents=True, exist_ok=True)

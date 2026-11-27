@@ -14,7 +14,19 @@ def replace_once(text, original, replacement, *, through=None):
 def patch_receiver(root):
     entry = root / 'ap2-receiver.py'
     source = entry.read_text(encoding='utf-8')
-    source = replace_once(source, 'import netifaces as ni', 'import receiver as ni\nimport windows_sync')
+    source = replace_once(source, 'import netifaces as ni', 'import subprocess\nimport receiver as ni\nimport windows_sync')
+    # An explicitly supplied name must win even if it matches the upstream default.
+    source = replace_once(source, 'default="myap2"', 'default=None')
+    source = replace_once(source, '    if DISABLE_VM:\n        volume = 0\n    else:\n        volume = get_volume()\n',
+                          '''    global DISABLE_VM
+    volume = 0
+    if not DISABLE_VM:
+        try:
+            volume = get_volume()
+        except (OSError, subprocess.CalledProcessError, IndexError) as error:
+            SCR_LOG.warning("Host volume control unavailable: %s", error)
+            DISABLE_VM = True
+''')
     source = replace_once(source, '    zeroconf = Zeroconf(ip_version=IPVersion.V4Only)\n',
                           '''    if MDNS_OBJ:
         zeroconf = MDNS_OBJ[0]
@@ -115,7 +127,7 @@ def patch_receiver(root):
                                      rate=self.sample_rate, output=True, frames_per_buffer=4096)
 ''', through='            exit()\n')
     audio = replace_once(audio, '        audioDevicelatency = ', '''        if timed:
-            self.windows_output = windows_sync.WasapiOutput(self)
+            self.windows_output = windows_sync.TimedOutput(self)
             return
         audioDevicelatency = ''')
     other_audio, buffered_class, buffered = audio.partition('class AudioBuffered(Audio):')

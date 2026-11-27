@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Name = '书房',
+    [string]$Name,
     [string]$InterfaceAlias,
     [string]$Python = 'python',
     [switch]$SharedClock,
@@ -27,7 +27,8 @@ if (-not $InterfaceAlias) {
     $InterfaceAlias = $wired[0].Name
 }
 
-$receiverArgs = @((Join-Path $PSScriptRoot 'receiver.py'), $InterfaceAlias, $Name)
+$receiverArgs = @((Join-Path $PSScriptRoot 'receiver.py'), $InterfaceAlias)
+if ($Name) { $receiverArgs += $Name }
 if ($SharedClock) { $receiverArgs += @('--shared-clock', '--realtime-correction-ms', [string]$RealtimeCorrectionMs) }
 & $receiverPython @receiverArgs
 exit $LASTEXITCODE

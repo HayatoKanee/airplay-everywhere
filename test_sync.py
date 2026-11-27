@@ -12,7 +12,7 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / '.runtime' / 'Airplay2PC-0.1.1'))
 
-from windows_sync import GroupClock, WasapiOutput, end_session, open_stream, play_timed, realtime_anchor, sample_delta
+from windows_sync import GroupClock, TimedOutput, end_session, open_stream, play_timed, realtime_anchor, sample_delta
 from timing.anchors import BufferedAnchor
 from timing.timeline import NS, ClockIdentity, ClockMapping
 
@@ -157,7 +157,7 @@ class SharedClockTests(unittest.TestCase):
             native = factory.return_value
             native.device_rate = 48_000
             native.clock_ns.return_value = at_device
-            output = WasapiOutput(SimpleNamespace(sample_rate=44_100, channel_count=2))
+            output = TimedOutput(SimpleNamespace(sample_rate=44_100, channel_count=2))
             with patch('windows_sync.perf_counter_ns', side_effect=[local - 200, local + 200]):
                 output.update(anchor, mapping, local)
                 output.update(anchor, mapping, local + 1000)
@@ -189,7 +189,7 @@ class HandoffTests(unittest.TestCase):
         self.device = self.enterContext(patch('airplay_audio.Output')).return_value
         self.device.device_rate = 48_000
         self.device.clock_ns.side_effect = lambda: self.now
-        self.output = WasapiOutput(SimpleNamespace(sample_rate=44_100, channel_count=2))
+        self.output = TimedOutput(SimpleNamespace(sample_rate=44_100, channel_count=2))
 
     def update(self, anchor):
         self.clock.select_master(anchor.master_id)
@@ -328,7 +328,7 @@ class DeviceTests(unittest.TestCase):
         clock = group_clock_with_mock_sockets()
         clock.set_peers([PHONE.address])
         clock.select_master(PHONE.master)
-        output = WasapiOutput(SimpleNamespace(sample_rate=44_100, channel_count=2))
+        output = TimedOutput(SimpleNamespace(sample_rate=44_100, channel_count=2))
         try:
             # Silence exercises the real DAC without making an audible test tone.
             # Two independent counters distinguish clock muting from PCM underrun.

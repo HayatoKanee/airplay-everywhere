@@ -1,4 +1,4 @@
-"""Experimental PTP-anchored WASAPI playback for AirPlay 2 audio."""
+"""PTP-anchored playback for AirPlay 2 audio."""
 
 from collections import deque
 from dataclasses import dataclass
@@ -211,7 +211,7 @@ class PeerClock:
 
 
 class GroupClock:
-    """Follow the session's master without changing the Windows system clock."""
+    """Follow the session's master without changing the system clock."""
 
     def __init__(self, lan):
         interface = IPv4Interface(lan)
@@ -232,7 +232,8 @@ class GroupClock:
             for port in (319, 320):
                 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 self.sockets.append(sock)
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                if os.name == 'nt':
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
                 sock.bind(('', port))
                 sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
                                 socket.inet_aton('224.0.1.129') + interface.ip.packed)
@@ -386,7 +387,7 @@ class PlayoutSchedule:
         return (self.reference_rtp + elapsed * sample_rate / NS) % RTP_CYCLE
 
 
-class WasapiOutput:
+class TimedOutput:
     """Keep a continuous PCM cursor while the sender changes PTP timelines."""
 
     def __init__(self, audio):
@@ -403,7 +404,7 @@ class WasapiOutput:
         self.valid_until = self.handoff_until = self.written = 0
         self.pcm_runs = deque(maxlen=64)
         self.muted = True
-        print(f'Timed AirPlay: Rust WASAPI {self.device.device_rate} Hz, stream {self.source_rate} Hz', flush=True)
+        print(f'Timed AirPlay: Rust output {self.device.device_rate} Hz, stream {self.source_rate} Hz', flush=True)
 
     def push(self, timestamp, pcm):
         if not self.device.push(timestamp, pcm):
@@ -511,6 +512,10 @@ class WasapiOutput:
         self._publish(schedule, until, reset)
 
 
+# Previously prepared receiver checkouts import this name.
+WasapiOutput = TimedOutput
+
+
 def play_timed(audio, rtsp, reader, packet_type=None):
     """Decode on the player thread and feed the native output queue."""
     output = audio.windows_output
@@ -588,7 +593,7 @@ def play_timed(audio, rtsp, reader, packet_type=None):
                 callback_delta = callbacks - last_callbacks
                 signal_delta = signal - last_signal
                 missing_delta = missing - last_missing
-                print(f'Timed AirPlay: signal in {signal_delta}/{callback_delta} WASAPI blocks, '
+                print(f'Timed AirPlay: signal in {signal_delta}/{callback_delta} output blocks, '
                       f'{missing_delta} missing PCM frames, {unscheduled - last_unscheduled} unscheduled output frames, '
                       f'PTP {"locked" if locked else "unavailable"}', flush=True)
                 last_callbacks, last_signal, last_missing = callbacks, signal, missing
