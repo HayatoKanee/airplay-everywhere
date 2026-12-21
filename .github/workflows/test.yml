@@ -6,7 +6,26 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  standalone:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ALSA development headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y libasound2-dev pkg-config
+      - run: rustup update stable --no-self-update
+      - run: rustup component add rustfmt clippy --toolchain stable
+      - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --release --locked
+      - run: cargo +stable run --release --locked -- --version
+
+  multiroom:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

@@ -1,0 +1,23 @@
+[package]
+name = "airplay-everywhere"
+version = "0.2.0-alpha.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
+cpal = "0.18.2"
+gethostname = "1"
+if-addrs = "0.15"
+rtrb = "0.3.6"
+shairplay = { version = "0.13.0", default-features = false, features = ["ap2"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "io-util"] }
+
+[profile.dev]
+debug = 0
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.101"
