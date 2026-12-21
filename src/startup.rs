@@ -25,6 +25,40 @@ fn directory() -> Result<PathBuf> {
         .join(".airplay-everywhere"))
 }
 
+// Both AirPlay profiles must announce the same public speaker ID, including
+// after a restart or a DHCP change. Never publish a physical adapter address.
+fn load_speaker_id(path: &std::path::Path) -> Result<[u8; 6]> {
+    use std::io::Write;
+    match fs::read_to_string(path) {
+        Ok(value) => {
+            let value = value.trim();
+            ensure!(
+                value.len() == 12 && value.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Invalid speaker ID"
+            );
+            let raw = u64::from_str_radix(value, 16)?.to_be_bytes();
+            let id: [u8; 6] = raw[2..].try_into()?;
+            ensure!(
+                id[0] & 3 == 2,
+                "Expected a locally administered unicast speaker ID"
+            );
+            Ok(id)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // The per-user instance lock serializes first use.
+            let mut id = [0u8; 6];
+            getrandom::fill(&mut id)
+                .map_err(|e| anyhow::anyhow!("Generating speaker ID failed: {e}"))?;
+            id[0] = (id[0] & 0xfc) | 2;
+            let value = id.map(|b| format!("{b:02X}")).concat();
+            let mut file = File::create_new(path)?;
+            writeln!(file, "{value}")?;
+            Ok(id)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub struct Instance {
     _lock: File,
     stop: PathBuf,
@@ -54,6 +88,11 @@ impl Instance {
         };
         instance.report("Starting");
         Ok(instance)
+    }
+
+    pub fn speaker_id(&self) -> Result<[u8; 6]> {
+        let path = self.status.with_file_name("speaker-id");
+        load_speaker_id(&path).with_context(|| format!("Reading speaker ID at {}", path.display()))
     }
 
     pub fn report(&self, message: &str) {
@@ -326,4 +365,25 @@ fn startup_entries_keep_literal_names() {
         launch_agent("/a b/play", &args)
             .contains("<string>--name=Den &amp; &lt;Hall&gt; 100% $USER</string>")
     );
+}
+
+#[test]
+fn speaker_identity_persists_without_silently_replacing_damaged_data() {
+    let dir = std::env::temp_dir().join(format!(
+        "airplay-identity-{}-{}",
+        std::process::id(),
+        getrandom::u64().unwrap()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("speaker-id");
+    let first = load_speaker_id(&path).unwrap();
+    assert_eq!(first[0] & 3, 2);
+    assert_eq!(load_speaker_id(&path).unwrap(), first);
+    for invalid in ["", "1234", "00abcdefghij", "FFFFFFFFFFFF"] {
+        fs::write(&path, invalid).unwrap();
+        assert!(load_speaker_id(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+    }
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

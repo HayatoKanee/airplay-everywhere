@@ -102,9 +102,15 @@ fn select(interfaces: &[(Ipv4Addr, String)], requested: Option<Ipv4Addr>) -> Res
     }
 }
 
-fn receiver(name: &str, ip: Ipv4Addr, classic: bool, speaker: Arc<Speaker>) -> Result<RaopServer> {
+fn receiver(
+    name: &str,
+    ip: Ipv4Addr,
+    classic: bool,
+    speaker: Arc<Speaker>,
+    id: [u8; 6],
+) -> Result<RaopServer> {
     let bind = BindConfig::new().addrs([IpAddr::V4(ip)]);
-    let builder = RaopServer::builder().name(name);
+    let builder = RaopServer::builder().name(name).hwaddr(id);
     let builder = if classic {
         builder
             .mode(AirPlayMode::AirPlay1)
@@ -232,10 +238,14 @@ async fn shutdown(instance: &startup::Instance) -> Result<()> {
     Ok(())
 }
 
-async fn connect(options: &Options, name: &str) -> Result<(RaopServer, Output, Ipv4Addr)> {
+async fn connect(
+    options: &Options,
+    name: &str,
+    id: [u8; 6],
+) -> Result<(RaopServer, Output, Ipv4Addr)> {
     let ip = options.address()?;
     let output = open_output().await?;
-    let mut server = receiver(name, ip, options.classic, output.speaker.clone())?;
+    let mut server = receiver(name, ip, options.classic, output.speaker.clone(), id)?;
     #[cfg(airplay_timed)]
     if options.multiroom {
         output
@@ -257,12 +267,13 @@ async fn connect(options: &Options, name: &str) -> Result<(RaopServer, Output, I
 
 async fn run(options: &Options, name: &str) -> Result<()> {
     let instance = startup::Instance::acquire()?;
+    let id = instance.speaker_id()?;
     tracing::subscriber::set_global_default(diagnostics::ProtocolLog)?;
     let exit = shutdown(&instance);
     tokio::pin!(exit);
     let mut retry = options.retry;
     loop {
-        let failure = match connect(options, name).await {
+        let failure = match connect(options, name, id).await {
             Ok((mut server, output, ip)) => {
                 retry = true;
                 let profile = if options.classic {

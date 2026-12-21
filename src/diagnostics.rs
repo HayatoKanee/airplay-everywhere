@@ -75,6 +75,11 @@ impl Visit for Entry {
                 self.action = known(
                     &format!("{value:?}"),
                     &[
+                        "AP2 pair-setup M1 received",
+                        "AP2 transient pair-setup complete",
+                        "AP2 normal pair-setup complete, client key stored",
+                        "AP2 pair-verify complete, encrypted RTSP active",
+                        "Encrypted RTSP transport activated",
                         "New connection",
                         "Connection closed",
                         "HTTP parse error",
@@ -93,8 +98,13 @@ impl Visit for Entry {
 impl Subscriber for ProtocolLog {
     fn enabled(&self, meta: &Metadata<'_>) -> bool {
         meta.is_event()
-            && meta.target() == "shairplay::net::server"
-            && *meta.level() <= tracing::Level::DEBUG
+            && match meta.target() {
+                "shairplay::net::server" => *meta.level() <= tracing::Level::DEBUG,
+                "shairplay::raop::handlers_ap2" | "shairplay::raop::connection" => {
+                    *meta.level() <= tracing::Level::INFO
+                }
+                _ => false,
+            }
     }
 
     fn event(&self, event: &Event<'_>) {
@@ -140,10 +150,15 @@ impl Subscriber for ProtocolLog {
 fn keep_only_recognized_operations_and_codes() {
     tracing::subscriber::with_default(ProtocolLog, || {
         tracing::debug!(target: "shairplay::net::server", method = %"POST", url = %"/info?private", status=200u16, "RTSP response");
+        tracing::info!(target: "shairplay::raop::handlers_ap2", client_id="private", "AP2 transient pair-setup complete");
+        tracing::info!(target: "shairplay::raop::connection", "Encrypted RTSP transport activated");
+        tracing::info!(target: "shairplay::raop::handlers_ap2", "private");
         tracing::debug!(target: "shairplay::net::server", method = %"private", url = %"/private", status=404u16, "RTSP response");
     });
     let history = recent();
     assert!(history.contains("POST /info 200"));
     assert!(history.contains("other * 404"));
+    assert!(history.contains("AP2 transient pair-setup complete"));
+    assert!(history.contains("Encrypted RTSP transport activated"));
     assert!(!history.contains("private"));
 }

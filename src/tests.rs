@@ -97,12 +97,18 @@ fn prefill_underrun_overflow_and_bad_input() {
 }
 
 #[test]
-fn service_profiles_have_distinct_discovery_records() {
+fn service_profiles_share_the_same_speaker_id() {
+    let id = [0x02, 0x55, 0xaa, 0x44, 0x55, 0x66];
     for classic in [true, false] {
         let (speaker, _) = audio::pipeline(44100);
-        let server = receiver("Den", Ipv4Addr::LOCALHOST, classic, speaker).unwrap();
+        let server = receiver("Den", Ipv4Addr::LOCALHOST, classic, speaker, id).unwrap();
         let info = server.service_info();
-        assert!(info.raop_name.ends_with("@Den"));
+        assert_eq!(info.raop_name, "0255AA445566@Den");
+        assert!(
+            info.airplay_txt
+                .iter()
+                .any(|(k, v)| k == "deviceid" && v.eq_ignore_ascii_case("02:55:aa:44:55:66"))
+        );
         assert!(!info.raop_txt.is_empty());
         assert_eq!(
             info.airplay_txt.iter().any(|(key, _)| key == "pi"),
@@ -164,7 +170,7 @@ fn startup_round_trips_room_and_interface() {
 async fn stream_stereo(rate: u32) {
     let ip = Ipv4Addr::LOCALHOST;
     let (speaker, mut renderer) = audio::pipeline(rate);
-    let mut server = receiver("Loopback", ip, true, speaker).unwrap();
+    let mut server = receiver("Loopback", ip, true, speaker, [2, 0, 1, 2, 3, 4]).unwrap();
     server.start().await.unwrap();
     let mut control = BufReader::new(
         TcpStream::connect((ip, server.service_info().port))

@@ -15,7 +15,7 @@ Windows uses the current user’s Run key, Linux uses a systemd user unit, and m
 
 `status` reports the login registration, current listener, cumulative audio counters and the last 16 control events in UTC. It omits client addresses, headers, request bodies and media. These details reset when the process exits.
 
-If a speaker appears but cannot connect, check `status` immediately after selecting it. A new connection shows that the sender reached the control port. A successful `SETUP` shows that the receiver accepted the session. Rising rendered frame counts mean audio reached the output callback. Only a listening test can confirm audible playback.
+If a speaker appears but cannot connect, check `status` immediately after selecting it. A new connection shows that the sender reached the control port. For AirPlay 2, check for `Encrypted RTSP transport activated` after the pairing requests. An HTTP 200 alone cannot confirm pairing. Look for `SETUP` next. Rising rendered frame counts mean audio reached the output callback. Only a listening test can confirm audible playback.
 
 To stop playback and remove startup registration, run
 
@@ -30,13 +30,15 @@ Neither command deletes the executable. To change startup settings, uninstall th
 
 Use a trusted home network. There is no access PIN. The receiver automatically selects a single active private IPv4 address. If several are active, run `--list`. Use `--interface "Ethernet"` with the adapter name shown to follow DHCP changes, or `--bind 192.168.1.12` to require a specific address. Pass the same option to `install` to save that choice.
 
+The receiver keeps a random public speaker ID in `~/.airplay-everywhere/speaker-id`. Classic and AirPlay 2 share this ID so a restart or profile change preserves the speaker’s identity in discovery. The file contains no pairing keys.
+
 The control listener and Bonjour advertisements use the selected interface. The protocol library manages additional media and timing sockets. It may listen for timing packets on UDP 319 and 320. Keep the receiver off public networks. Setting the `CI` environment variable disables Bonjour in the protocol library.
 
 | Feature | Verification |
 | --- | --- |
 | Windows | Release build, silent 48 kHz device callbacks, local discovery of both service records, Bonjour resolution and RTSP control from a separate Mac |
 | Classic audio | An iPhone connected to the Windows receiver and delivered non-silent audio to the output callback. Synthetic tests cover 44.1 kHz playback and resampling to 48 kHz |
-| AirPlay 2 | The initial single-speaker build appeared in the iPhone picker but failed to connect. The revised build needs a device test |
+| AirPlay 2 | In an iPhone test, discovery worked and the connection closed after two pairing requests, before audio setup. The cause remains under investigation. |
 | Linux x86-64 | Both Rust builds passed their functional tests on Ubuntu 26.04. The 48 kHz output check used an ALSA null device. Physical playback unverified |
 | Linux ARM64 and macOS | CI targets. Hardware playback unverified |
 | Multiroom | Tested on Windows with the [original receiver](multiroom.md). The Rust preview passed local RTSP and simulated clock tests on Windows and Linux |
