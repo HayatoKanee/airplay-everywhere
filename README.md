@@ -6,7 +6,7 @@ Play music from your iPhone through your computer’s speakers, alone or in sync
 
 ## Quick start
 
-[Download the preview](https://github.com/HayatoKanee/airplay-everywhere/releases) for Windows x64 or Linux amd64. The receiver is a single Rust executable. Use a trusted home network. There is no access PIN.
+[Download the latest release](https://github.com/HayatoKanee/airplay-everywhere/releases/latest) for Windows x64 or Linux amd64. The receiver is a single Rust executable. Use a trusted home network. There is no access PIN.
 
 **Windows** · Download the unsigned `.exe` or extract the ZIP. In that folder, run
 
@@ -17,7 +17,7 @@ Play music from your iPhone through your computer’s speakers, alone or in sync
 **Debian or Ubuntu** · Download the `.deb` and run
 
 ```sh
-sudo apt install ./airplay-everywhere-*-linux-amd64.deb
+sudo apt install ./airplay-everywhere-0.3.0-linux-amd64.deb
 airplay-everywhere --name "Living Room"
 ```
 
@@ -25,6 +25,6 @@ On other Linux distributions with glibc and ALSA, extract the Linux archive and 
 
 Keep the terminal open. In **Control Center → AirPlay** on your iPhone, select **Living Room**. Leave your HomePod selected to play in both rooms. Use the individual sliders to balance the volume.
 
-Multiroom is on by default in 0.3. Windows has been tested with a HomePod. Linux and macOS hardware playback remain experimental.
+Multiroom is on by default. Windows has been tested with a HomePod. Linux and macOS hardware playback remain experimental.
 
-[Packages](docs/packages.md) · [Run at login](docs/receiver.md#run-at-login) · [Troubleshooting](docs/receiver.md) · [Build from source](docs/receiver.md#build-from-source) · [Licensing](docs/receiver.md#licensing)
+[APT and WinGet](docs/packages.md) · [Run at login](docs/receiver.md#run-at-login) · [Troubleshooting](docs/receiver.md) · [Build from source](docs/receiver.md#build-from-source) · [Licensing](docs/receiver.md#licensing)

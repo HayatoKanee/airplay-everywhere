@@ -1,6 +1,6 @@
 # Install AirPlay Everywhere
 
-[Releases](https://github.com/HayatoKanee/airplay-everywhere/releases) include Windows x64 and Linux amd64 binaries, the matching source archive, license notices and SHA-256 hashes. Version 0.3 is a preview.
+[Releases](https://github.com/HayatoKanee/airplay-everywhere/releases) include Windows x64 and Linux amd64 binaries, the matching source archive, license notices and SHA-256 hashes.
 
 ## Windows
 
@@ -17,11 +17,11 @@ The package is outside the Microsoft community catalog. If local manifests are d
 
 ## Debian and Ubuntu
 
-For a one-time install, download the amd64 package and run `sudo apt install ./airplay-everywhere-*-linux-amd64.deb` in its folder.
+For a one-time install, download the amd64 package and run `sudo apt install ./airplay-everywhere-0.3.0-linux-amd64.deb` in its folder.
 
-### Signed preview repository
+### Signed APT repository
 
-On amd64 hosts with `curl` and `gpg`, verify the public signing key before adding the preview channel. The key is scoped to this source with [Signed-By](https://manpages.debian.org/stable/apt/apt-secure.8.en.html).
+On amd64 hosts with `curl` and `gpg`, verify the public signing key before adding the stable channel. The key is scoped to this source with [Signed-By](https://manpages.debian.org/stable/apt/apt-secure.8.en.html).
 
 ```sh
 (
@@ -34,7 +34,7 @@ On amd64 hosts with `curl` and `gpg`, verify the public signing key before addin
     test "$fingerprint" = 27817A38180D4402ECFA99CA1856771A002CE472
     sudo install -d -m 0755 /etc/apt/keyrings
     sudo install -m 0644 "$key" /etc/apt/keyrings/airplay-everywhere.asc
-    echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/airplay-everywhere.asc] $repo/apt preview main" |
+    echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/airplay-everywhere.asc] $repo/apt stable main" |
         sudo tee /etc/apt/sources.list.d/airplay-everywhere.list
     sudo apt update
     sudo apt install airplay-everywhere
@@ -43,7 +43,7 @@ On amd64 hosts with `curl` and `gpg`, verify the public signing key before addin
 
 Run `airplay-everywhere --name "Living Room"` as your desktop user. Check [Linux permissions](receiver.md#linux-permissions) if PTP cannot bind.
 
-To remove a registered receiver, first run `airplay-everywhere stop` and `airplay-everywhere uninstall`. Then run `sudo apt remove airplay-everywhere`. To stop receiving previews, remove the source list and keyring files created above and run `sudo apt update`.
+To remove a registered receiver, first run `airplay-everywhere stop` and `airplay-everywhere uninstall`. Then run `sudo apt remove airplay-everywhere`. To remove the repository, remove the source list and keyring files created above and run `sudo apt update`.
 
 ## Other platforms
 

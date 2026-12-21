@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Prepare an unsigned preview index in an isolated checkout of the apt branch.
+# Prepare an unsigned index in an isolated checkout of the apt branch.
 # Sign Release on the publishing machine before committing any changes.
 set -euo pipefail
 export LC_ALL=C
 deb=$(realpath "$1")
 root=$2
+suite=${3:-stable}
+[[ "$suite" == stable || "$suite" == preview ]]
 app=airplay-everywhere
 [[ $(dpkg-deb -f "$deb" Package) == "$app" ]]
 [[ $(dpkg-deb -f "$deb" Architecture) == amd64 ]]
 version=$(dpkg-deb -f "$deb" Version)
 [[ "$version" =~ ^[0-9][0-9a-z.+~-]*$ ]]
+[[ "$suite" == preview || "$version" != *"~"* ]]
 pool=pool/main/a/$app
-dir=dists/preview/main/binary-amd64
+dir=dists/$suite/main/binary-amd64
 mkdir -p "$root/$pool" "$root/$dir"
 cd "$root"
 file="$pool/${app}_${version}_amd64.deb"
@@ -20,14 +23,17 @@ if [[ -e "$file" ]]; then
 else
     install -m644 "$deb" "$file"
 fi
-dpkg-scanpackages --hash sha256 --multiversion pool > "$dir/Packages"
+# Preview users also receive stable releases. Keep prereleases out of stable.
+dpkg-scanpackages --hash sha256 --multiversion pool |
+    awk -v suite="$suite" 'BEGIN {RS=""; ORS="\n\n"} suite=="preview" || !/\nVersion: [^\n]*~/ {print}' > "$dir/Packages"
+grep -Fxq "Filename: $file" "$dir/Packages"
 gzip -n -9 -c "$dir/Packages" > "$dir/Packages.gz"
-cd dists/preview
+cd dists/$suite
 {
     echo 'Origin: AirPlay Everywhere'
     echo 'Label: AirPlay Everywhere'
-    echo 'Suite: preview'
-    echo 'Codename: preview'
+    echo "Suite: $suite"
+    echo "Codename: $suite"
     echo "Date: $(date -Ru)"
     echo 'Architectures: amd64'
     echo 'Components: main'

@@ -1,6 +1,6 @@
 [package]
 name = "airplay-everywhere"
-version = "0.3.0-rc.1"
+version = "0.3.0"
 description = "AirPlay audio receiver with synchronized multiroom playback"
 repository = "https://github.com/HayatoKanee/airplay-everywhere"
 edition = "2024"

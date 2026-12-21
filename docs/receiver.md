@@ -39,9 +39,9 @@ Multiroom mode advertises one AirPlay 2 speaker on the selected interface. The p
 | Windows | Release build, silent 48 kHz device callbacks, Bonjour discovery and RTSP control from a separate Mac |
 | Classic audio | An iPhone connected to the Windows receiver and delivered non-silent audio to the output callback. Synthetic tests cover 44.1 kHz playback and resampling to 48 kHz |
 | AirPlay 2 | The multiroom build completed pairing with an iPhone, received realtime ALAC and played through a Windows sound device. |
-| Linux x86-64 | The earlier preview passed functional tests on Ubuntu 26.04. The 48 kHz output check used an ALSA null device. Physical playback unverified |
+| Linux x86-64 | Ubuntu CI builds the package, tests an offline build and checks installation and removal. The 48 kHz output check used an ALSA null device. Physical playback unverified |
 | Linux ARM64 and macOS | CI targets. Hardware playback unverified |
-| Multiroom | With 0.2.0-alpha.1, an iPhone played to Windows and a HomePod together. The listener confirmed sync, volume control and the speaker icon. No acoustic offset was measured. |
+| Multiroom | On Windows, the 0.3.0 release candidate played alongside a HomePod from an iPhone. The listener confirmed sync, volume control and seeking. No acoustic offset was measured. |
 | Android TV | No Android application or device test yet |
 | Video and screen mirroring | Unsupported |
 
@@ -59,7 +59,7 @@ AirPlay 2 with PTP synchronization is the default in 0.3. Pass `--multiroom` exp
 
 On hosts that restrict low ports, the receiver must be able to bind both PTP ports. It joins the PTP multicast group on the selected interface and accepts timing data only from the sender and its listed peers on the local IPv4 subnet. It leaves the system clock alone.
 
-For a listening test, start music from an iPhone on a HomePod, then select the computer as a second speaker. Run `airplay-everywhere status`. Look for `PTP realtime locked` or `PTP buffered locked` and rising rendered frame counts. A brief handoff can occur when the speaker group changes. The missing-frame count can rise during startup before the first scheduled samples arrive. Watch for continued increases during playback. Buffered seeks discard the requested RTP range when timestamps are available. Incomplete timing data triggers a full flush. Seeking is covered by automated tests and still needs listening tests.
+For a listening test, start music from an iPhone on a HomePod, then select the computer as a second speaker. Run `airplay-everywhere status`. Look for `PTP realtime locked` or `PTP buffered locked` and rising rendered frame counts. A brief handoff can occur when the speaker group changes. The missing-frame count can rise during startup before the first scheduled samples arrive. Watch for continued increases during playback. Buffered seeks discard the requested RTP range when timestamps are available. Incomplete timing data triggers a full flush. The Windows listening test covered seeking during realtime playback. The buffered path has automated coverage only.
 
 ### Volume
 
