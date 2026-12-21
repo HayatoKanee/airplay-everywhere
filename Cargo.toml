@@ -13,6 +13,7 @@ cpal = "0.18.2"
 gethostname = "1"
 if-addrs = "0.15"
 rtrb = "0.3.6"
+tracing = "0.1"
 shairplay = { version = "0.13.0", default-features = false, features = ["ap2"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "io-util"] }
 

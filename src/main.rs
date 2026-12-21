@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod audio;
+mod diagnostics;
 mod startup;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -9,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
-use shairplay::{AirPlayMode, BindConfig, MdnsScope, RaopServer};
+use shairplay::{AirPlayMode, Ap1Encryption, BindConfig, MdnsScope, RaopServer};
 use tokio::time::sleep;
 
 use audio::{Handler, Output, Speaker};
@@ -94,13 +95,15 @@ fn select(interfaces: &[(Ipv4Addr, String)], requested: Option<Ipv4Addr>) -> Res
 
 fn receiver(name: &str, ip: Ipv4Addr, classic: bool, speaker: Arc<Speaker>) -> Result<RaopServer> {
     let bind = BindConfig::new().addrs([IpAddr::V4(ip)]);
-    Ok(RaopServer::builder()
-        .name(name)
-        .mode(if classic {
-            AirPlayMode::AirPlay1
-        } else {
-            AirPlayMode::AirPlay2
-        })
+    let builder = RaopServer::builder().name(name);
+    let builder = if classic {
+        builder
+            .mode(AirPlayMode::AirPlay1)
+            .advertise_encryption(vec![Ap1Encryption::None, Ap1Encryption::Rsa])
+    } else {
+        builder.mode(AirPlayMode::AirPlay2)
+    };
+    Ok(builder
         .mdns_scope(MdnsScope::from_bind(&bind))
         .bind(bind)
         .output_max_channels(2)
@@ -122,10 +125,22 @@ async fn open_output() -> Result<Output> {
     bail!("Default output did not start delivering audio callbacks")
 }
 
-async fn monitor(output: &Output, ip: Ipv4Addr, options: &Options) -> Result<()> {
+async fn monitor(
+    output: &Output,
+    ip: Ipv4Addr,
+    options: &Options,
+    instance: &startup::Instance,
+    ready: &str,
+) -> Result<()> {
     let mut callbacks = output.callbacks();
+    let mut last = String::new();
     loop {
-        sleep(Duration::from_secs(4)).await;
+        sleep(Duration::from_secs(2)).await;
+        let status = format!("{ready}\n{}{}", output.progress(), diagnostics::recent());
+        if last != status {
+            instance.report(&status);
+            last = status;
+        }
         let current = output.callbacks();
         ensure!(
             output.healthy() && callbacks != current,
@@ -209,6 +224,7 @@ async fn connect(options: &Options, name: &str) -> Result<(RaopServer, Output, I
 
 async fn run(options: &Options, name: &str) -> Result<()> {
     let instance = startup::Instance::acquire()?;
+    tracing::subscriber::set_global_default(diagnostics::ProtocolLog)?;
     let exit = shutdown(&instance);
     tokio::pin!(exit);
     let mut retry = options.retry;
@@ -232,7 +248,7 @@ async fn run(options: &Options, name: &str) -> Result<()> {
                         server.stop().await;
                         return signal;
                     }
-                    result = monitor(&output, ip, options) => result,
+                    result = monitor(&output, ip, options, &instance, &ready) => result,
                 };
                 server.stop().await;
                 result

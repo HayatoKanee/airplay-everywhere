@@ -108,7 +108,9 @@ fn service_profiles_have_distinct_discovery_records() {
             info.airplay_txt.iter().any(|(key, _)| key == "pi"),
             !classic
         );
-        if !classic {
+        if classic {
+            assert!(info.raop_txt.iter().any(|(k, v)| k == "et" && v == "0,1"));
+        } else {
             assert_eq!(info.airplay_name, "Den");
         }
     }

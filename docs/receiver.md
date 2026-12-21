@@ -13,7 +13,11 @@ airplay-everywhere status
 
 Windows uses the current user’s Run key, Linux uses a systemd user unit, and macOS uses a LaunchAgent. The receiver uses that user’s default sound device. It retries when the audio device or network is unavailable. A sender may need to reconnect after an interruption.
 
-`status` shows whether the receiver is listening or waiting to reconnect, plus its login registration. It cannot confirm that another device can discover the speaker. To stop playback and remove startup registration, run
+`status` reports the login registration, current listener, cumulative audio counters and the last 16 control events in UTC. It omits client addresses, headers, request bodies and media. These details reset when the process exits.
+
+If a speaker appears but cannot connect, check `status` immediately after selecting it. A new connection shows that the sender reached the control port. A successful `SETUP` shows that the receiver accepted the session. Rising rendered frame counts mean audio reached the output callback. Only a listening test can confirm audible playback.
+
+To stop playback and remove startup registration, run
 
 ```sh
 airplay-everywhere stop

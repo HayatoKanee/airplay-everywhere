@@ -16,6 +16,8 @@ struct State {
     discard_before: AtomicU64,
     gain: AtomicU32,
     callbacks: AtomicU64,
+    rendered: AtomicU64,
+    signal: AtomicU64,
     dropped: AtomicU64,
     failed: AtomicBool,
 }
@@ -191,8 +193,10 @@ impl Renderer {
         let Ok(chunk) = self.pcm.read_chunk(count) else {
             return;
         };
+        let mut signal = false;
         for (frame, [l, r]) in out.chunks_exact_mut(channels).zip(chunk) {
             let (l, r) = (bounded(l * gain), bounded(r * gain));
+            signal |= l != 0.0 || r != 0.0;
             if channels == 1 {
                 frame[0] = T::from_sample((l + r) * 0.5);
             } else {
@@ -201,6 +205,12 @@ impl Renderer {
             }
         }
         self.consumed += count as u64;
+        self.state
+            .rendered
+            .fetch_add(count as u64, Ordering::Relaxed);
+        if signal {
+            self.state.signal.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -278,6 +288,18 @@ impl Output {
 
     pub fn healthy(&self) -> bool {
         !self.speaker.state.failed.load(Ordering::Acquire)
+    }
+
+    pub fn progress(&self) -> String {
+        let writer = self.speaker.writer.lock().unwrap();
+        let state = &self.speaker.state;
+        format!(
+            "Audio sessions: {}, queued frames: {}, rendered frames: {}, non-silent blocks: {}",
+            writer.generation,
+            writer.written,
+            state.rendered.load(Ordering::Relaxed),
+            state.signal.load(Ordering::Relaxed)
+        )
     }
 
     pub fn take_dropped(&self) -> u64 {
