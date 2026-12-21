@@ -110,6 +110,7 @@ fn receiver(
     id: [u8; 6],
 ) -> Result<RaopServer> {
     let bind = BindConfig::new().addrs([IpAddr::V4(ip)]);
+    let bind = if classic { bind } else { bind.port(7000) };
     let builder = RaopServer::builder().name(name).hwaddr(id);
     let builder = if classic {
         builder

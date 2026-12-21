@@ -15,10 +15,13 @@ getrandom = "0.4"
 if-addrs = "0.15"
 rtrb = "0.3.6"
 tracing = "0.1"
-shairplay = { version = "0.13.0", default-features = false, features = ["ap2"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "io-util"] }
 
+[target.'cfg(not(airplay_timed))'.dependencies]
+shairplay = { version = "=0.13.0", default-features = false, features = ["ap2"] }
+
 [target.'cfg(airplay_timed)'.dependencies]
+shairplay = { version = "=0.13.0", features = ["ap2"] }
 plist = "1.11"
 triple_buffer = "9.0.1"
 

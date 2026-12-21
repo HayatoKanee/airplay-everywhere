@@ -1,31 +1,19 @@
-diff --git a/src/net/features.rs b/src/net/features.rs
-index 76766d8..f4c3938 100644
---- a/src/net/features.rs
-+++ b/src/net/features.rs
-@@ -216,6 +216,9 @@ pub(crate) fn receiver_features_for_pairing(requires_pin_pairing: bool) -> u64 {
-         // authentication-IC signing provider. See docs/protocol/auth-setup.md.
- 
-         let mut features = features_from(&bits);
-+        if !cfg!(feature = "fairplay") {
-+            features &= !(1u64 << (Authentication4 as u8));
-+        }
-         if requires_pin_pairing {
-             features &= !(1u64 << (SupportsTransientPairing as u8));
-         }
 diff --git a/src/net/mdns.rs b/src/net/mdns.rs
-index 986b773..1eec3d5 100644
+index 986b773..ecb8346 100644
 --- a/src/net/mdns.rs
 +++ b/src/net/mdns.rs
-@@ -38,7 +38,7 @@ pub(crate) const RAOP_AP2_CN: &str = "0,1";
- /// AP2 encryption types advertised in `_raop` TXT
- /// (0=none, 3=FairPlay, 5=FairPlay SAP 2.5; 4=MFi-SAP is not advertised).
- #[cfg(feature = "ap2")]
--pub(crate) const RAOP_AP2_ET: &str = "0,3,5";
-+pub(crate) const RAOP_AP2_ET: &str = if cfg!(feature = "fairplay") { "0,3,5" } else { "0" };
- /// AP2 `_raop` protocol version (65537 = 0x10001).
- #[cfg(feature = "ap2")]
- pub(crate) const RAOP_AP2_VN: &str = "65537";
-@@ -391,7 +391,7 @@ impl MdnsService {
+@@ -183,7 +183,9 @@ impl AirPlayServiceInfo {
+ 
+         let airplay_txt = vec![
+             ("acl".into(), "0".into()),
+-            ("btaddr".into(), "00:00:00:00:00:00".into()),
++            ("name".into(), name.into()),
++            ("ch".into(), "2".into()),
++            ("cn".into(), "0,1,2".into()),
+             ("deviceid".into(), hw_airplay),
+             ("features".into(), ft),
+             ("flags".into(), format!("0x{status_flags:X}")),
+@@ -391,7 +393,7 @@ impl MdnsService {
          let svc = mdns_sd::ServiceInfo::new(
              "_raop._tcp.local.",
              &info.raop_name,
@@ -34,7 +22,7 @@ index 986b773..1eec3d5 100644
              "",
              info.port,
              txt_map(&info.raop_txt),
-@@ -415,7 +415,7 @@ impl MdnsService {
+@@ -415,7 +417,7 @@ impl MdnsService {
          let svc = mdns_sd::ServiceInfo::new(
              "_airplay._tcp.local.",
              &info.airplay_name,
@@ -143,7 +131,7 @@ index 16c09e5..0730cf5 100644
      #[cfg(feature = "fairplay")]
      pub(crate) fairplay: FairPlay,
 diff --git a/src/raop/handlers_ap2.rs b/src/raop/handlers_ap2.rs
-index 2a5e1dd..6bc263b 100644
+index 2a5e1dd..a68edb8 100644
 --- a/src/raop/handlers_ap2.rs
 +++ b/src/raop/handlers_ap2.rs
 @@ -27,6 +27,21 @@ fn bind_udp(addr: std::net::SocketAddr) -> Option<tokio::net::UdpSocket> {
@@ -177,16 +165,26 @@ index 2a5e1dd..6bc263b 100644
  
      let hw = crate::util::hwaddr_airplay(&conn.shared.hwaddr);
  
-@@ -242,7 +257,7 @@ pub(crate) fn handle_info(
+@@ -242,7 +257,17 @@ pub(crate) fn handle_info(
                  .into(),
          ),
      );
 -    dict.insert("pk".into(), plist::Value::String(pk_hex));
 +    dict.insert("pk".into(), plist::Value::Data(public_key));
++    if conn.shared.handler.external_clock() {
++        dict.insert("manufacturer".into(), "AirPlay Everywhere".into());
++        dict.insert("nameIsFactoryDefault".into(), false.into());
++        dict.insert("keepAliveLowPower".into(), true.into());
++        dict.insert("keepAliveSendStatsAsBody".into(), true.into());
++        let mut latency = plist::Dictionary::new();
++        latency.insert("inputLatencyMicros".into(), 0_i64.into());
++        latency.insert("outputLatencyMicros".into(), 400_000_i64.into());
++        dict.insert("audioLatencies".into(), plist::Value::Array(vec![latency.into()]));
++    }
  
      // Video: advertise a display so the iPhone offers screen mirroring
      #[cfg(feature = "video")]
-@@ -391,6 +406,19 @@ fn setup_streams(conn: &mut RaopConnection, streams: &[plist::Value]) -> Option<
+@@ -391,6 +416,19 @@ fn setup_streams(conn: &mut RaopConnection, streams: &[plist::Value]) -> Option<
      let mut stream_resp = plist::Dictionary::new();
      stream_resp.insert("type".into(), plist::Value::Integer(stream_type.into()));
  
@@ -206,7 +204,7 @@ index 2a5e1dd..6bc263b 100644
      match stream_type {
          96 => setup_stream_realtime(conn, stream0, &mut stream_resp)?,
          103 => setup_stream_buffered(conn, stream0, &mut stream_resp)?,
-@@ -404,9 +432,17 @@ fn setup_streams(conn: &mut RaopConnection, streams: &[plist::Value]) -> Option<
+@@ -404,9 +442,17 @@ fn setup_streams(conn: &mut RaopConnection, streams: &[plist::Value]) -> Option<
      }
  
      // Control port (shared across streams)
@@ -226,23 +224,27 @@ index 2a5e1dd..6bc263b 100644
      stream_resp.insert(
          "controlPort".into(),
          plist::Value::Integer(ctrl_port.into()),
-@@ -527,6 +563,7 @@ fn setup_initial(conn: &mut RaopConnection, dict: &plist::Dictionary) -> Option<
-     }
+@@ -525,17 +571,16 @@ fn setup_initial(conn: &mut RaopConnection, dict: &plist::Dictionary) -> Option<
  
+         return Some(resp_dict);
+     }
+-
      if timing == "PTP" {
 +        conn.timing_info = dict.get("timingPeerInfo").cloned();
          let mut tpi = plist::Dictionary::new();
          let self_ip = local_ip_from(conn).to_string();
          tracing::debug!(self_ip, "timingPeerInfo address");
-@@ -535,7 +572,6 @@ fn setup_initial(conn: &mut RaopConnection, dict: &plist::Dictionary) -> Option<
-         tpi.insert("ID".into(), plist::Value::String(self_ip));
+         let addrs = vec![plist::Value::String(self_ip.clone())];
+         tpi.insert("Addresses".into(), plist::Value::Array(addrs));
+-        tpi.insert("ID".into(), plist::Value::String(self_ip));
++        tpi.insert("ID".into(), plist::Value::String(conn.shared.device_id.clone()));
          resp_dict.insert("timingPeerInfo".into(), plist::Value::Dictionary(tpi));
      }
 -
      // Bind event port on same address family as the client connection
      let event_listener = bind_tcp(bind_addr_for(conn))?;
      let event_port = event_listener.local_addr().ok()?.port();
-@@ -677,7 +713,8 @@ fn setup_stream_realtime(
+@@ -677,7 +722,8 @@ fn setup_stream_realtime(
              samples_per_frame: spf as u32,
              channels: alac_format.channels,
              bit_depth: alac_format.bit_depth,
@@ -252,7 +254,7 @@ index 2a5e1dd..6bc263b 100644
              max_channels: conn.shared.output_max_channels,
          };
  
-@@ -687,6 +724,9 @@ fn setup_stream_realtime(
+@@ -687,6 +733,9 @@ fn setup_stream_realtime(
              handler,
              output_config,
          ));
@@ -262,7 +264,7 @@ index 2a5e1dd..6bc263b 100644
          conn.shared
              .set_active_audio(Box::new(move || handle.abort()));
  
-@@ -782,7 +822,8 @@ fn setup_stream_buffered(
+@@ -782,7 +831,8 @@ fn setup_stream_buffered(
  
      let handler = conn.shared.handler.clone();
      let output_config = crate::raop::buffered_audio::OutputConfig {
@@ -272,7 +274,7 @@ index 2a5e1dd..6bc263b 100644
          max_channels: conn.shared.output_max_channels,
      };
  
-@@ -931,6 +972,10 @@ pub(crate) fn handle_set_rate_anchor_time(
+@@ -931,6 +981,10 @@ pub(crate) fn handle_set_rate_anchor_time(
      let plist_val: plist::Value = plist::from_bytes(data).ok()?;
      let dict = plist_val.as_dictionary()?;
  
@@ -283,7 +285,7 @@ index 2a5e1dd..6bc263b 100644
      let rate = dict
          .get("rate")
          .and_then(|v| v.as_unsigned_integer())
-@@ -974,16 +1019,16 @@ pub(crate) fn handle_set_rate_anchor_time(
+@@ -974,16 +1028,16 @@ pub(crate) fn handle_set_rate_anchor_time(
  #[cfg(feature = "ap2")]
  /// AP2 SETPEERS: receive PTP peer addresses (informational).
  pub(crate) fn handle_set_peers(
@@ -305,7 +307,7 @@ index 2a5e1dd..6bc263b 100644
      }
      None
  }
-@@ -998,6 +1043,10 @@ pub(crate) fn handle_flush_buffered(
+@@ -998,6 +1052,10 @@ pub(crate) fn handle_flush_buffered(
      if let Some(data) = request.data()
          && let Ok(plist_val) = plist::from_bytes::<plist::Value>(data)
      {
@@ -383,10 +385,10 @@ index 302d8c3..f448247 100644
      response.set_disconnect(true);
      if let Some(mut rtp) = conn.raop_rtp.take() {
 diff --git a/src/raop/server.rs b/src/raop/server.rs
-index 911c015..727c55d 100644
+index 911c015..5ca070d 100644
 --- a/src/raop/server.rs
 +++ b/src/raop/server.rs
-@@ -447,7 +447,7 @@ impl RaopServer {
+@@ -447,14 +447,18 @@ impl RaopServer {
          // AirPlay 2 PTP sink: accept the sender's clock on 319/320 so it doesn't
          // stall the buffered-audio start. No-op if the ports can't be bound.
          #[cfg(feature = "ap2")]
@@ -395,6 +397,18 @@ index 911c015..727c55d 100644
              crate::net::ptp::spawn_ptp_sink().await;
          }
  
+         if mdns_enabled {
+             let info = self.service_info();
+             let mut mdns = MdnsService::new(scope_plan.as_ref())?;
+-            mdns.register_raop(&info)?;
++            // A clocked endpoint is one AirPlay 2 speaker, with no separate
++            // legacy route for a sender to switch to during group changes.
++            if !self.shared.handler.external_clock() {
++                mdns.register_raop(&info)?;
++            }
+             #[cfg(feature = "ap2")]
+             if self.mode == AirPlayMode::AirPlay2 {
+                 mdns.register_airplay(&info)?;
 diff --git a/src/raop/types.rs b/src/raop/types.rs
 index ff85143..4c8ade4 100644
 --- a/src/raop/types.rs

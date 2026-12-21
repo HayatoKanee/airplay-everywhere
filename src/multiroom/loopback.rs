@@ -82,13 +82,17 @@ async fn exchange(kind: u64) {
         .unwrap();
     server.start().await.unwrap();
     let info = server.service_info();
-    assert!(info.raop_txt.iter().any(|(k, v)| k == "et" && v == "0"));
+    assert!(
+        info.airplay_txt
+            .iter()
+            .any(|(k, v)| k == "cn" && v == "0,1,2")
+    );
     let mut c = BufReader::new(TcpStream::connect((ip, info.port)).await.unwrap());
     let info = request(&mut c, "GET /info", 1, None).await.unwrap();
     let info = info.as_dictionary().unwrap();
     assert_eq!(info["pk"].as_data().unwrap().len(), 32);
     let features = info["features"].as_unsigned_integer().unwrap();
-    assert_eq!(features & (1 << 14), 0);
+    assert_eq!(info["audioLatencies"].as_array().unwrap().len(), 1);
     assert_ne!(features & (1 << 41), 0);
     let stream = dict([
         ("type", Value::Integer(kind.into())),
