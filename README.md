@@ -4,19 +4,27 @@ Play music from your iPhone through your computer’s speakers, on their own or 
 
 ![A phone streaming music to a laptop and a pair of speakers](docs/receiver.jpg)
 
-The receiver runs as a single Rust executable. AirPlay 2 multiroom playback has been tested on Windows. Linux and macOS support is experimental.
-
 ## Quick start
 
-Install [Rust](https://rustup.rs/) 1.94 or later, Git and tar. On Debian and Ubuntu, also install `libasound2-dev` and `pkg-config`. Run from the repository root.
+[Download the preview](https://github.com/HayatoKanee/airplay-everywhere/releases/tag/v0.2.0-alpha.1) for Windows x64 or Linux amd64. The receiver is a single Rust executable. Use it on a trusted home network.
 
-```sh
-cargo run --locked --example prepare_multiroom
-cargo --config .cargo/multiroom.toml run --release --locked --target-dir target/multiroom -- --multiroom --name "Living Room"
+**Windows** · Download the unsigned `.exe` or extract the ZIP. Open PowerShell in that folder.
+
+```powershell
+.\airplay-everywhere.exe --multiroom --name "Living Room"
 ```
 
-On your iPhone, open **Control Center → AirPlay** and select **Living Room**. For multiroom playback, leave the other speakers selected. Use the individual sliders to balance the rooms.
+**Debian or Ubuntu** · In the folder containing the `.deb`, run
 
-Keep the terminal open while listening. The executable is in `target/multiroom/release/`. Run it with `--list` to choose a network adapter or `--classic` for single-speaker playback.
+```sh
+sudo apt install ./airplay-everywhere-0.2.0-alpha.1-linux-amd64.deb
+airplay-everywhere --multiroom --name "Living Room"
+```
 
-[Setup and troubleshooting](docs/receiver.md) · [Original Python receiver](docs/multiroom.md) · [License](LICENSE)
+For other Linux distributions, extract the `.tar.gz` and run `./airplay-everywhere` with the same options. See [Linux permissions](docs/receiver.md#linux-permissions) if PTP cannot bind UDP ports 319 and 320.
+
+Keep the terminal open. On your iPhone, open **Control Center → AirPlay** and select **Living Room**. Leave the other speakers selected for multiroom playback. Use the individual sliders to balance the rooms.
+
+Multiroom playback has been tested on Windows with a HomePod. Linux and macOS are experimental.
+
+[Setup and troubleshooting](docs/receiver.md) · [Build from source](docs/receiver.md#build-from-source) · [Original Python receiver](docs/multiroom.md) · [License](LICENSE)

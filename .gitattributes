@@ -1,1 +1,2 @@
 multiroom.patch text eol=lf whitespace=-blank-at-eol
+packaging/*.sh text eol=lf

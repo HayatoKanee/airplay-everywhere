@@ -1,0 +1,120 @@
+name: Release packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths: ['packaging/**', '.github/workflows/release.yml']
+    tags: ['v*.*.*-*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            suffix: .exe
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            suffix: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y libasound2-dev pkg-config
+      - run: rustup update stable --no-self-update
+      - run: cargo +stable run --locked --example prepare_multiroom
+      - name: Build and test the multiroom receiver
+        shell: bash
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          export RUSTFLAGS="--cfg airplay_timed"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static"
+          fi
+          cargo +stable --config .cargo/multiroom.toml build --locked --release
+          cargo +stable --config .cargo/multiroom.toml test --locked --release
+          exe="target/$CARGO_BUILD_TARGET/release/airplay-everywhere$SUFFIX"
+          "$exe" --version
+          "$exe" --help | grep -F -- '--multiroom'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: binary-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/airplay-everywhere${{ matrix.suffix }}
+          if-no-files-found: error
+          retention-days: 2
+
+  package:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: target/bin
+      - run: rustup update stable --no-self-update
+      - run: sudo apt-get update -qq && sudo apt-get install -y dpkg-dev jq zip libasound2-dev pkg-config
+      - name: Build archives and dependency notices
+        run: |
+          export RUSTUP_TOOLCHAIN=stable
+          bash packaging/assemble.sh
+      - name: Verify an offline build from the source archive
+        run: |
+          tar -xf target/dist/*-source.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/airplay-everywhere-*-source
+          export CARGO_HOME="$PWD/cargo-home" CARGO_NET_OFFLINE=true
+          cargo +stable run --locked --example prepare_multiroom
+          cargo +stable --config .cargo/multiroom.toml test --locked
+      - name: Check a Debian installation
+        run: |
+          sudo apt-get install -y ./target/dist/*.deb
+          airplay-everywhere --version
+          airplay-everywhere --help | grep -F -- '--multiroom'
+          sudo apt-get purge -y airplay-everywhere
+          test ! -e /usr/bin/airplay-everywhere
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages
+          path: target/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  prerelease:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: packages
+          path: dist
+      - name: Publish a verified prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          test "$GITHUB_REF_NAME" = "v$version"
+          (cd dist && sha256sum -c SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+            --title "AirPlay Everywhere $GITHUB_REF_NAME" \
+            --notes-file "packaging/$GITHUB_REF_NAME.md" dist/*

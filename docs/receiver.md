@@ -1,6 +1,6 @@
 # Standalone receiver
 
-Build the [Rust multiroom receiver](../README.md#quick-start) first. The commands here assume the executable in `target/multiroom/release/` is on your path. On Windows its filename ends in `.exe`.
+[Download a release](../README.md#quick-start) or [build from source](#build-from-source). The examples below assume `airplay-everywhere` is on your path. For a portable build, use `./airplay-everywhere` in the extracted folder or `.\airplay-everywhere.exe` in PowerShell.
 
 ## Run at login
 
@@ -45,6 +45,14 @@ Multiroom mode advertises one AirPlay 2 speaker on the selected interface. The p
 | Android TV | No Android application or device test yet |
 | Video and screen mirroring | Unsupported |
 
+## Linux permissions
+
+If `--multiroom` reports **Permission denied** for UDP 319 or 320, the system may restrict low ports. For the root-owned Debian package executable, an administrator can grant [permission to bind privileged ports](https://man7.org/linux/man-pages/man7/capabilities.7.html) with `sudo setcap cap_net_bind_service=ep /usr/bin/airplay-everywhere`. This allows the program to bind other privileged ports too. Run the receiver as your normal desktop user.
+
+Use [`sudo setcap -r /usr/bin/airplay-everywhere`](https://man7.org/linux/man-pages/man8/setcap.8.html) to remove the grant. Recheck after a package upgrade. Alternatively, use `--classic` without PTP. If the error is **Address already in use**, check whether a different PTP service is running.
+
+Run `airplay-everywhere stop` and `airplay-everywhere uninstall` before removing a registered receiver with `sudo apt remove airplay-everywhere`. The package leaves per-user settings alone.
+
 ## Multiroom playback
 
 Multiroom mode uses the default audio profile of [shairplay 0.13.0](https://docs.rs/crate/shairplay/0.13.0) with AirPlay 2 enabled. The preparation command verifies the published crate and applies [the receiver adapter](../multiroom.patch) to a private copy under `.runtime/`. The Cargo registry stays untouched. Repeat preparation after updating the adapter. Pairing state is in memory.
@@ -60,6 +68,17 @@ The individual AirPlay slider controls this receiver. The group slider adjusts t
 ### Classic playback
 
 Use `airplay-everywhere --classic --name "Living Room"` for a single speaker. A smaller build is available with `cargo build --release --locked`. That build in `target/release/` lacks the multiroom adapter and has limited AirPlay 2 compatibility. Use `--classic` with it.
+
+## Build from source
+
+Install [Rust](https://rustup.rs/) 1.94 or later, Git and tar. On Debian or Ubuntu, also install `libasound2-dev` and `pkg-config`. Run from the repository root.
+
+```sh
+cargo run --locked --example prepare_multiroom
+cargo --config .cargo/multiroom.toml run --release --locked --target-dir target/multiroom -- --multiroom --name "Living Room"
+```
+
+The executable is in `target/multiroom/release/`. For offline builds, use the `-source.tar.gz` release asset and follow its `BUILD.md`.
 
 ## Development
 
