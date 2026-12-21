@@ -1,6 +1,8 @@
 [package]
 name = "airplay-everywhere"
-version = "0.2.0-alpha.1"
+version = "0.3.0-rc.1"
+description = "AirPlay audio receiver with synchronized multiroom playback"
+repository = "https://github.com/HayatoKanee/airplay-everywhere"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
@@ -16,12 +18,7 @@ if-addrs = "0.15"
 rtrb = "0.3.6"
 tracing = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "io-util"] }
-
-[target.'cfg(not(airplay_timed))'.dependencies]
-shairplay = { version = "=0.13.0", default-features = false, features = ["ap2"] }
-
-[target.'cfg(airplay_timed)'.dependencies]
-shairplay = { version = "=0.13.0", features = ["ap2"] }
+shairplay = { path = "vendor/shairplay", version = "=0.13.0-ae.1", features = ["ap2"] }
 plist = "1.11"
 triple_buffer = "9.0.1"
 
@@ -30,9 +27,3 @@ debug = 0
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.101"
-
-[dev-dependencies]
-sha2 = "0.10"
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(airplay_timed)"] }

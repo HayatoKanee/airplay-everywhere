@@ -1,11 +1,9 @@
 //! Speaker level shared between control connections and the audio callback.
 //! Only the monitor writes the last requested level to disk.
 use std::sync::atomic::{AtomicU32, Ordering};
-#[cfg(airplay_timed)]
 use std::{cell::Cell, fs, io, path::PathBuf};
 
 const MUTE_DB: f32 = -144.0;
-#[cfg(airplay_timed)]
 const FIRST_USE_DB: f32 = -18.0;
 
 #[derive(Default)]
@@ -37,13 +35,11 @@ impl Volume {
     }
 }
 
-#[cfg(airplay_timed)]
 pub struct SavedVolume {
     path: PathBuf,
     saved: Cell<f32>,
 }
 
-#[cfg(airplay_timed)]
 impl SavedVolume {
     pub fn load(path: PathBuf, volume: &Volume) -> Self {
         let db = fs::read_to_string(&path)
@@ -72,7 +68,6 @@ impl SavedVolume {
 }
 
 #[test]
-#[cfg(airplay_timed)]
 fn restore_quiet_level_and_mute_without_resetting_on_reconnect() {
     let d = std::env::temp_dir().join(format!("airplay-volume-{}", getrandom::u64().unwrap()));
     std::fs::create_dir(&d).unwrap();

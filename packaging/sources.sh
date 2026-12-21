@@ -10,9 +10,9 @@ cache="$src/cargo-home/registry/cache/$index"
 sparse="$src/cargo-home/registry/index/$index"
 mkdir -p "$cache" "$sparse"
 
-# Use the published crate before patching. The adapter preserves its dependencies.
+# The two local packages ship as source. Collect their registry dependencies.
 for target in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
-    RUSTFLAGS="--cfg airplay_timed" cargo metadata --locked --format-version 1 --filter-platform "$target" |
+    cargo metadata --locked --format-version 1 --filter-platform "$target" |
         jq -r '.packages[] | select(.source != null) | "\(.name) v\(.version)|\(.license)"'
 done | sort -u > "$src/CRATES.txt"
 
@@ -26,24 +26,24 @@ while read -r name; do
     esac
     mkdir -p "$sparse/.cache/$dir"
     cp "$registry/index/$index/.cache/$dir/$name" "$sparse/.cache/$dir/"
-done < <(sed -n 's/^name = "\(.*\)"/\1/p' Cargo.lock | tr '[:upper:]' '[:lower:]' | sort -u | grep -vx airplay-everywhere)
+done < <(sed -n 's/^name = "\(.*\)"/\1/p' Cargo.lock | tr '[:upper:]' '[:lower:]' | sort -u | grep -Evx 'airplay-everywhere|shairplay')
 
 cat > "$notices" <<'END'
 AirPlay Everywhere
 
 The original receiver code is MIT licensed. These builds include shairplay
-0.13.0 with multiroom.patch applied. The library declares LGPL-3.0-or-later.
+0.13.0-ae.1 from vendor/shairplay. The library declares LGPL-3.0-or-later.
 Its src/raop/config.rs carries GPL-3.0-only and copyright (C) 2026 Fabian
 Schmieder. The combined binaries are distributed under GNU GPL version 3.
 The upstream license notices remain in the corresponding source.
 
-The matching source archive, including the library, patch, build instructions
+The matching source archive, including the library, build instructions
 and Cargo dependencies, is available alongside each binary at
 https://github.com/HayatoKanee/airplay-everywhere/releases
 You can rebuild with a modified library as described in BUILD.md.
 
 END
-cat LICENSE /usr/share/common-licenses/{GPL-3,LGPL-3,Apache-2.0} >> "$notices"
+cat LICENSE vendor/shairplay/LICENSE /usr/share/common-licenses/{GPL-3,LGPL-3,Apache-2.0} >> "$notices"
 shopt -s nullglob nocaseglob
 while IFS=' |' read -r name version license; do
     crate="$name-${version#v}"

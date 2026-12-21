@@ -1,5 +1,0 @@
-# Cargo path override preserves the published dependency graph and lockfile.
-paths = [".runtime/shairplay-0.13.0"]
-
-[build]
-rustflags = ["--cfg", "airplay_timed"]

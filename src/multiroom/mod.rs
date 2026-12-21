@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
-use timeline::{Anchor, Calibration, Track};
+use timeline::{Anchor, Calibration, Flush, Track};
 use tokio::{net::UdpSocket, task::JoinHandle};
 
 const SECOND: u64 = 1_000_000_000;
@@ -71,6 +71,7 @@ struct Session {
     clock: ptp::Clock,
     anchor: Option<Anchor>,
     track: Option<Track>,
+    pending: Vec<Flush>,
     dropped: u64,
 }
 
@@ -200,6 +201,7 @@ impl Group {
             clock: ptp::Clock::default(),
             anchor: None,
             track: None,
+            pending: Vec::new(),
             dropped: 0,
         });
         Some(Arc::new(Handle {
@@ -309,7 +311,22 @@ impl TimedSession for Handle {
         self.change(|s, lan, now| match method {
             "SETUP" | "SETPEERS" => s.peers(value, lan, now),
             "SETRATEANCHORTIME" if !s.realtime => s.anchor = Anchor::buffered(value),
+            "FLUSHBUFFERED"
+                if !s.realtime
+                    && let Some(range) = Flush::parse(value)
+                    && s.pending.len() < 8 =>
+            {
+                if range.from.is_none() {
+                    s.anchor = None;
+                    s.pending.clear();
+                }
+                if let Some(t) = &mut s.track {
+                    t.trim(range);
+                }
+                s.pending.push(range);
+            }
             "FLUSHBUFFERED" | "FLUSH" => {
+                s.pending.clear();
                 s.anchor = None;
                 if let Some(t) = &mut s.track {
                     t.flush();
@@ -361,7 +378,12 @@ impl TimedSession for Handle {
             tx.write(Some(reader));
             s.update(self.group.now(), *calibration);
         }
-        let accepted = s.track.as_mut().unwrap().push(rtp, samples);
+        let track = s.track.as_mut().unwrap();
+        let accepted = if s.realtime {
+            track.push(rtp, samples)
+        } else {
+            track.push_buffered(&mut s.pending, rtp, samples)
+        };
         if !accepted && s.realtime {
             s.dropped += (samples.len() / channels as usize) as u64;
         }

@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "airplay-everywhere"
-version = "0.2.0-alpha.1"
+version = "0.3.0-rc.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -35,7 +35,6 @@ dependencies = [
  "if-addrs",
  "plist",
  "rtrb",
- "sha2",
  "shairplay",
  "tokio",
  "tracing",
@@ -1511,9 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "shairplay"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "074c91db1c315a030271917555afa5546380abee70e2b36b382b7cc70da9971b"
+version = "0.13.0-ae.1"
 dependencies = [
  "aes",
  "astro-dnssd",

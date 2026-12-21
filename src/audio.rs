@@ -1,4 +1,4 @@
-//! Default output for paced audio and, in the experimental build, PTP playback.
+//! Default output for paced audio and synchronized playback.
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +14,6 @@ type Frame = [f32; 2];
 struct State {
     discard_before: AtomicU64,
     volume: crate::volume::Volume,
-    #[cfg(airplay_timed)]
     missing: AtomicU64,
     callbacks: AtomicU64,
     rendered: AtomicU64,
@@ -31,7 +30,6 @@ struct Writer {
 
 pub struct Speaker {
     pub rate: u32,
-    #[cfg(airplay_timed)]
     pub group: Arc<crate::multiroom::Group>,
     // Multiple senders can overlap briefly. Only the protocol threads take
     // this lock. The sound card always owns the independent ring reader.
@@ -47,7 +45,6 @@ struct Session {
 
 pub struct Renderer {
     pcm: Consumer<Frame>,
-    #[cfg(airplay_timed)]
     timed: crate::multiroom::Reader,
     consumed: u64,
     prefill: usize,
@@ -58,10 +55,8 @@ pub struct Renderer {
 pub fn pipeline(rate: u32) -> (Arc<Speaker>, Renderer) {
     let (tx, rx) = RingBuffer::new(rate as usize / 2);
     let state = Arc::new(State::default());
-    #[cfg(airplay_timed)]
     let (group, timed) = crate::multiroom::group(rate);
     let speaker = Speaker {
-        #[cfg(airplay_timed)]
         group,
         rate,
         writer: Mutex::new(Writer {
@@ -73,7 +68,6 @@ pub fn pipeline(rate: u32) -> (Arc<Speaker>, Renderer) {
     };
     let renderer = Renderer {
         pcm: rx,
-        #[cfg(airplay_timed)]
         timed,
         consumed: 0,
         prefill: rate as usize / 20,
@@ -86,12 +80,10 @@ pub fn pipeline(rate: u32) -> (Arc<Speaker>, Renderer) {
 pub struct Handler(pub Arc<Speaker>);
 
 impl AudioHandler for Handler {
-    #[cfg(airplay_timed)]
     fn external_clock(&self) -> bool {
         self.0.group.enabled()
     }
 
-    #[cfg(airplay_timed)]
     fn timed_session(
         &self,
         peer: std::net::IpAddr,
@@ -124,7 +116,6 @@ impl AudioHandler for Handler {
         })
     }
 
-    #[cfg(airplay_timed)]
     fn volume_db(&self) -> f32 {
         self.0.state.volume.db()
     }
@@ -233,15 +224,13 @@ impl Renderer {
 pub struct Output {
     _stream: cpal::Stream,
     pub speaker: Arc<Speaker>,
-    #[cfg(airplay_timed)]
     level_file: Option<crate::volume::SavedVolume>,
 }
 
-#[cfg(airplay_timed)]
 impl Renderer {
     fn timed<T>(&mut self, out: &mut [T], channels: usize, dac_ns: u64) -> bool
     where
-        T: Sample + FromSample<i16> + FromSample<f32>,
+        T: Sample + FromSample<f32>,
         f32: FromSample<T>,
     {
         self.timed.update();
@@ -269,7 +258,7 @@ impl Renderer {
     }
 }
 
-fn stream<T: SizedSample + FromSample<f32> + FromSample<i16>>(
+fn stream<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
     mut renderer: Renderer,
@@ -282,7 +271,6 @@ where
     Ok(device.build_output_stream(
         config,
         move |out: &mut [T], _info| {
-            #[cfg(airplay_timed)]
             if renderer.timed(out, channels, _info.timestamp().playback.as_nanos() as u64) {
                 return;
             }
@@ -338,12 +326,10 @@ impl Output {
         Ok(Self {
             _stream: stream,
             speaker,
-            #[cfg(airplay_timed)]
             level_file: None,
         })
     }
 
-    #[cfg(airplay_timed)]
     pub fn remember_volume(&mut self, path: std::path::PathBuf) {
         self.level_file = Some(crate::volume::SavedVolume::load(
             path,
@@ -351,7 +337,6 @@ impl Output {
         ));
     }
 
-    #[cfg(airplay_timed)]
     pub fn save_volume(&self) {
         if let Some(file) = &self.level_file
             && let Err(e) = file.save(&self.speaker.state.volume)
@@ -360,7 +345,6 @@ impl Output {
         }
     }
 
-    #[cfg(airplay_timed)]
     pub fn calibrate(&self) {
         self.speaker
             .group
@@ -377,7 +361,6 @@ impl Output {
 
     pub fn progress(&self) -> String {
         let state = &self.speaker.state;
-        #[cfg(airplay_timed)]
         if let Some(clock) = self.speaker.group.status() {
             return format!(
                 "{clock}, volume: {:.1} dB, missing frames: {}, rendered frames: {}, non-silent blocks: {}",
@@ -402,7 +385,6 @@ impl Output {
     }
 }
 
-#[cfg(airplay_timed)]
 impl Drop for Output {
     fn drop(&mut self) {
         self.save_volume();

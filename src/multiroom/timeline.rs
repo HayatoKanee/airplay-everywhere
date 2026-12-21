@@ -82,6 +82,31 @@ pub(super) struct Calibration {
     pub until: u64,
 }
 
+/// Buffered flushes specify a half-open RTP interval. Without a start
+/// timestamp the sender is seeking immediately and will supply a new anchor.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Flush {
+    pub from: Option<u32>,
+    pub until: u32,
+}
+
+impl Flush {
+    pub fn parse(value: &Value) -> Option<Self> {
+        let d = value.as_dictionary()?;
+        let stamp = |v: &Value| u32::try_from(v.as_unsigned_integer()?).ok();
+        let until = stamp(d.get("flushUntilTS")?)?;
+        let from = match d.get("flushFromTS") {
+            Some(v) => Some(stamp(v)?),
+            None if d.contains_key("flushFromSeq") => return None,
+            None => None,
+        };
+        if from.is_some_and(|start| until.wrapping_sub(start) as i32 <= 0) {
+            return None;
+        }
+        Some(Self { from, until })
+    }
+}
+
 struct Run {
     end: u32,
     frames: u64,
@@ -118,6 +143,92 @@ impl Track {
         )
     }
 
+    // Map an RTP boundary to a position in the ring, including packet splits
+    // and holes. Only the last three seconds can still be in the ring.
+    fn index_at(&self, stamp: u32) -> u64 {
+        for run in &self.runs {
+            let before = run.end.wrapping_sub(stamp) as i32;
+            if before > 0 {
+                return run.written - run.frames.min(before as u64);
+            }
+        }
+        self.written
+    }
+
+    pub fn trim(&mut self, flush: Flush) {
+        let first = flush.from.map_or(0, |t| self.index_at(t));
+        let end = self.index_at(flush.until);
+        self.writer.cut(first, end, flush.from.is_none());
+        if flush.from.is_none() {
+            self.schedule = None;
+            self.hold_until = None;
+            self.expires = 0;
+        }
+        let mut retained = VecDeque::with_capacity(64);
+        for r in self.runs.drain(..) {
+            let begin = r.written - r.frames;
+            let prefix = first.min(r.written);
+            if prefix > begin {
+                retained.push_back(Run {
+                    end: r.end.wrapping_sub((r.written - prefix) as u32),
+                    frames: prefix - begin,
+                    written: prefix,
+                });
+            }
+            let suffix = end.max(begin);
+            if r.written > suffix {
+                retained.push_back(Run {
+                    frames: r.written - suffix,
+                    ..r
+                });
+            }
+        }
+        while retained.len() > 64 {
+            retained.pop_front();
+        }
+        self.runs = retained;
+    }
+
+    /// TCP can still be delivering the frame that was being retried when a
+    /// seek arrived. Filter it before publication. Never queue half a retry.
+    pub fn push_buffered(&mut self, pending: &mut Vec<Flush>, rtp: u32, samples: &[f32]) -> bool {
+        if pending.is_empty() {
+            return self.push(rtp, samples);
+        }
+        let channels = self.channels as usize;
+        let frames = samples.len() / channels;
+        let offset = |t: u32| (t.wrapping_sub(rtp) as i32).clamp(0, frames as i32) as usize;
+        let mut ranges = [(0, 0); 8];
+        for (range, flush) in ranges.iter_mut().zip(pending.iter()) {
+            *range = (flush.from.map_or(0, offset), offset(flush.until));
+        }
+        ranges[..pending.len()].sort_unstable();
+        let mut keep = [(0, 0); 9];
+        let mut start = 0;
+        for (i, &(from, until)) in ranges[..pending.len()].iter().enumerate() {
+            if from > start {
+                keep[i] = (start, from);
+            }
+            start = start.max(until);
+        }
+        keep[pending.len()] = (start, frames);
+        if keep.iter().map(|(a, b)| b - a).sum::<usize>() > self.writer.available() {
+            return false;
+        }
+        for (a, b) in keep {
+            if b > a {
+                let ok = self.push(
+                    rtp.wrapping_add(a as u32),
+                    &samples[a * channels..b * channels],
+                );
+                debug_assert!(ok);
+            }
+        }
+        let end = rtp.wrapping_add(frames as u32);
+        pending.retain(|f| (f.until.wrapping_sub(end) as i32) > 0);
+        true
+    }
+
     pub fn push(&mut self, rtp: u32, samples: &[f32]) -> bool {
         match self.writer.push(rtp, samples) {
             Ok(false) => return false,
@@ -127,8 +238,11 @@ impl Track {
         let n = (samples.len() / self.channels as usize) as u64;
         self.written += n;
         let mut frames = n;
-        if self.runs.back().is_some_and(|r| r.end == rtp) {
-            frames += self.runs.pop_back().unwrap().frames;
+        if let Some(run) = self
+            .runs
+            .pop_back_if(|r| r.end == rtp && r.written == self.written - n)
+        {
+            frames += run.frames;
         }
         if self.runs.len() == 64 {
             self.runs.pop_front();

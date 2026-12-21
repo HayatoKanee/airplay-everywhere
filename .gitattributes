@@ -1,2 +1,11 @@
-multiroom.patch text eol=lf whitespace=-blank-at-eol
 packaging/*.sh text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+Cargo.lock text eol=lf
+vendor/shairplay/** linguist-vendored
+vendor/shairplay/**/*.bin binary
+vendor/shairplay/**/*.alac binary
+vendor/shairplay/airport.key -text
+packaging/*.asc text eol=lf
+*.yml text eol=lf
+vendor/shairplay/**/*.txt text eol=lf

@@ -10,9 +10,8 @@ trap 'rm -rf -- "$work"' EXIT
 out="$work/dist"
 src="$work/$prefix-source"
 mkdir -p "$src" "$out"
-cp --parents -r Cargo.toml Cargo.lock LICENSE .cargo/multiroom.toml multiroom.patch \
-    src examples/prepare_multiroom.rs native/src/playout.rs native/src/playout \
-    .github/workflows/release.yml packaging "$src"
+git ls-files -z -- Cargo.toml Cargo.lock LICENSE src vendor/shairplay \
+    .github/workflows/release.yml packaging | tar --null -T - -cf - | tar -C "$src" -xf -
 cp packaging/BUILD.md "$src/"
 bash packaging/sources.sh "$src" "$out/THIRD-PARTY.txt"
 tar -C "$work" -czf "$out/$prefix-source.tar.gz" "$prefix-source"
@@ -22,10 +21,12 @@ mkdir "$portable"
 cp LICENSE "$out/THIRD-PARTY.txt" "$portable/"
 cp packaging/QUICKSTART.txt "$portable/README.txt"
 install -m 755 "target/bin/$app.exe" "$out/"
+bash packaging/winget.sh "$version" "$out/$app.exe" "$work/winget"
+zip -qj "$out/$prefix-winget.zip" "$work/winget/"*.yaml
 zip -qj "$out/$prefix-windows-x64.zip" "$out/$app.exe" "$portable/"*
 install -m 755 "target/bin/$app" "$portable/"
 test "$("$portable/$app" --version)" = "$app $version"
-"$portable/$app" --help | grep -F -- '--multiroom'
+"$portable/$app" --help | grep -F -- '--single-room'
 tar -C "$portable" -czf "$out/$prefix-linux-amd64.tar.gz" .
 
 # Generate dependency bounds from the ELF symbol versions on the build OS.

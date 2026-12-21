@@ -5,14 +5,14 @@ change your firewall, install a service or start at login by default.
 
 Open a terminal in the extracted folder and run the command for your OS.
 
-Windows x64 (PowerShell, unsigned)
-    .\airplay-everywhere.exe --multiroom --name "Living Room"
+Windows x64 (unsigned)
+    .\airplay-everywhere.exe --name "Living Room"
 
 Linux x86-64 (portable archive)
-    ./airplay-everywhere --multiroom --name "Living Room"
+    ./airplay-everywhere --name "Living Room"
 
 Debian or Ubuntu (installed package)
-    airplay-everywhere --multiroom --name "Living Room"
+    airplay-everywhere --name "Living Room"
 
 Leave the terminal open. Play music on your iPhone, open Control Center,
 tap AirPlay and select Living Room. Leave another speaker checked to play
@@ -20,7 +20,7 @@ in both rooms. Press Ctrl+C in the terminal to stop the receiver.
 
 If more than one network adapter is active, run with --list and add
 --interface "Ethernet" using the exact name shown. On Linux, multiroom
-requires access to UDP ports 319 and 320. Use --classic for single-speaker
+requires access to UDP ports 319 and 320. Use --single-room for single-speaker
 playback without PTP. Run --check for a silent output test.
 
 Setup, login and troubleshooting

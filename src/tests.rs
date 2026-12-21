@@ -266,7 +266,6 @@ fn login_can_follow_a_named_adapter_without_pinning_dhcp() {
     assert!(Options::try_parse_from(["airplay", "--interface", "eth0\n"]).is_err());
 }
 
-#[cfg(airplay_timed)]
 #[tokio::test]
 async fn airplay_volume_readback_round_trips_over_rtsp() {
     use tokio::io::AsyncReadExt;

@@ -265,10 +265,86 @@ fn clock_handoff_is_bounded_and_pause_is_immediate() {
 }
 
 #[test]
-fn mode_is_explicit_and_survives_login() {
+fn default_and_explicit_modes_survive_login() {
     assert!(Options::try_parse_from(["airplay", "--multiroom", "--classic"]).is_err());
     let opts =
         Options::try_parse_from(["airplay", "install", "--multiroom", "--name", "书房"]).unwrap();
     assert!(opts.login_args().iter().any(|s| s == "--multiroom"));
-    assert!(!Options::try_parse_from(["airplay"]).unwrap().multiroom);
+    assert!(Options::try_parse_from(["airplay"]).unwrap().synchronized());
+    for flag in ["--single-room", "--classic"] {
+        let opt = Options::try_parse_from(["airplay", flag]).unwrap();
+        assert!(!opt.synchronized());
+        let saved =
+            Options::try_parse_from(std::iter::once("airplay".into()).chain(opt.login_args()))
+                .unwrap();
+        assert_eq!(
+            (saved.single_room, saved.classic),
+            (opt.single_room, opt.classic)
+        );
+        assert!(!saved.synchronized());
+        assert!(Options::try_parse_from(["airplay", flag, "--multiroom"]).is_err());
+    }
+}
+
+fn seek(from: Option<u32>, until: u32) -> Value {
+    let mut d = Dictionary::new();
+    if let Some(start) = from {
+        d.insert("flushFromTS".into(), Value::from(start));
+    }
+    d.insert("flushUntilTS".into(), Value::from(until));
+    Value::Dictionary(d)
+}
+
+#[test]
+fn buffered_seek_retains_decoded_tail_and_waits_for_a_new_anchor() {
+    let (mut g, mut rx) = setup();
+    Arc::get_mut(&mut g).unwrap().epoch = Instant::now() - std::time::Duration::from_millis(510);
+    let s = g.session(PEER.into(), 103).unwrap();
+    let first = u32::MAX - 7;
+    s.control("SETRATEANCHORTIME", &buffered(first));
+    assert!(s.pcm(first, 8000, 1, &[0.3; 8]));
+    assert!(s.pcm(0, 8000, 1, &[0.7; 8]));
+    clock_samples(&g);
+    s.control("FLUSHBUFFERED", &seek(None, 0));
+    assert_eq!(read(&mut rx, SECOND / 2), [0.; 8]);
+    s.control("SETRATEANCHORTIME", &buffered(0));
+    assert_eq!(read(&mut rx, SECOND / 2), [0.7; 8]);
+}
+
+#[test]
+fn deferred_flush_handles_wrapped_ranges_before_or_after_decode() {
+    for queued in [0, 3, 8] {
+        let (mut g, mut rx) = setup();
+        Arc::get_mut(&mut g).unwrap().epoch =
+            Instant::now() - std::time::Duration::from_millis(510);
+        let s = g.session(PEER.into(), 103).unwrap();
+        let first = u32::MAX - 3;
+        s.control("SETRATEANCHORTIME", &buffered(first));
+        let pcm = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.];
+        assert!(s.pcm(first, 8000, 1, &pcm[..queued]));
+        s.control("FLUSHBUFFERED", &seek(Some(u32::MAX - 1), 2));
+        assert!(s.pcm(first.wrapping_add(queued as u32), 8000, 1, &pcm[queued..]));
+        clock_samples(&g);
+        assert_eq!(
+            read(&mut rx, SECOND / 2),
+            [0.125, 0.25, 0., 0., 0., 0., 0.875, 1.]
+        );
+    }
+}
+
+#[test]
+fn buffered_retry_never_publishes_partial_packets_during_a_seek() {
+    let (mut track, mut rx) = Track::new(8, 1, 8);
+    assert!(track.push(0, &[0.25; 24]));
+    let flush = Flush::parse(&seek(None, 26)).unwrap();
+    track.trim(flush);
+    let mut pending = vec![flush];
+    assert!(!track.push_buffered(&mut pending, 24, &[0.5; 8]));
+    assert_eq!(track.written, 24);
+    assert_eq!(pending.len(), 1);
+    rx.render(&mut [0f32; 4], 1, 0);
+    assert!(track.push_buffered(&mut pending, 24, &[0.5; 8]));
+    assert_eq!(track.written, 30);
+    assert!(pending.is_empty());
+    assert!(Flush::parse(&seek(Some(11), 10)).is_none());
 }

@@ -2,10 +2,7 @@
 
 mod audio;
 mod diagnostics;
-#[cfg(airplay_timed)]
 mod multiroom;
-#[cfg(airplay_timed)]
-#[path = "../native/src/playout.rs"]
 mod playout;
 mod startup;
 mod volume;
@@ -45,10 +42,12 @@ struct Options {
     /// Advertise classic AirPlay instead of experimental AirPlay 2 audio.
     #[arg(long)]
     classic: bool,
-    /// Use PTP-scheduled AirPlay 2 audio (experimental).
-    #[cfg(airplay_timed)]
+    /// Use synchronized AirPlay 2 audio (default).
     #[arg(long, conflicts_with = "classic")]
     multiroom: bool,
+    /// Use AirPlay 2 without binding the PTP ports.
+    #[arg(long, conflicts_with_all = ["classic", "multiroom"])]
+    single_room: bool,
     /// List eligible local IPv4 addresses and exit.
     #[arg(long, conflicts_with = "check")]
     list: bool,
@@ -152,8 +151,7 @@ async fn monitor(
     let mut callbacks = output.callbacks();
     let mut last = String::new();
     loop {
-        #[cfg(airplay_timed)]
-        if options.multiroom {
+        if options.synchronized() {
             for _ in 0..8 {
                 sleep(Duration::from_millis(250)).await;
                 ensure!(output.speaker.group.healthy(), "PTP listener stopped");
@@ -162,9 +160,6 @@ async fn monitor(
         } else {
             sleep(Duration::from_secs(2)).await;
         }
-        #[cfg(not(airplay_timed))]
-        sleep(Duration::from_secs(2)).await;
-        #[cfg(airplay_timed)]
         output.save_volume();
         let status = format!("{ready}\n{}{}", output.progress(), diagnostics::recent());
         if last != status {
@@ -186,6 +181,10 @@ async fn monitor(
 }
 
 impl Options {
+    fn synchronized(&self) -> bool {
+        self.multiroom || (!self.classic && !self.single_room)
+    }
+
     fn address(&self) -> Result<Ipv4Addr> {
         let mut available = interfaces()?;
         if let Some(name) = &self.interface {
@@ -202,8 +201,9 @@ impl Options {
         if self.classic {
             args.push("--classic".into());
         }
-        #[cfg(airplay_timed)]
-        if self.multiroom {
+        if self.single_room {
+            args.push("--single-room".into());
+        } else if self.synchronized() {
             args.push("--multiroom".into());
         }
         if let Some(ip) = self.bind {
@@ -248,12 +248,9 @@ async fn connect(
     id: [u8; 6],
 ) -> Result<(RaopServer, Output, Ipv4Addr)> {
     let ip = options.address()?;
-    let output = open_output().await?;
-    #[cfg(airplay_timed)]
-    let mut output = output;
+    let mut output = open_output().await?;
     let mut server = receiver(name, ip, options.classic, output.speaker.clone(), id)?;
-    #[cfg(airplay_timed)]
-    if options.multiroom {
+    if options.synchronized() {
         output.remember_volume(startup::directory()?.join("volume-db"));
         output
             .speaker
@@ -285,14 +282,9 @@ async fn run(options: &Options, name: &str) -> Result<()> {
                 retry = true;
                 let profile = if options.classic {
                     "Classic"
+                } else if options.synchronized() {
+                    "AirPlay 2 PTP preview"
                 } else {
-                    #[cfg(airplay_timed)]
-                    if options.multiroom {
-                        "AirPlay 2 PTP preview"
-                    } else {
-                        "AirPlay 2 preview"
-                    }
-                    #[cfg(not(airplay_timed))]
                     "AirPlay 2 preview"
                 };
                 let ready = format!(

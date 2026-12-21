@@ -130,7 +130,14 @@ async fn exchange(kind: u64) {
         request(&mut c, "SETRATEANCHORTIME /stream", 3, Some(buffered(1234))).await;
     }
     assert_eq!(anchor().unwrap().rtp, 1234);
-    request(&mut c, "FLUSH /stream", 4, None).await;
+    if kind == 103 {
+        let range = dict([("flushUntilTS", Value::from(2345u32))]);
+        request(&mut c, "FLUSHBUFFERED /stream", 4, Some(range)).await;
+        let inner = g.inner.lock().unwrap();
+        assert_eq!(inner.session.as_ref().unwrap().pending[0].until, 2345);
+    } else {
+        request(&mut c, "FLUSH /stream", 4, None).await;
+    }
     assert!(anchor().is_none());
     request(&mut c, "TEARDOWN /stream", 5, None).await;
     assert!(g.inner.lock().unwrap().session.is_none());
