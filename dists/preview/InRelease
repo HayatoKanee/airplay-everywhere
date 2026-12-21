@@ -1,0 +1,22 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Origin: AirPlay Everywhere
+Label: AirPlay Everywhere
+Suite: preview
+Codename: preview
+Date: Mon, 21 Dec 2026 19:48:52 +0000
+Architectures: amd64
+Components: main
+Acquire-By-Hash: yes
+SHA256:
+ 728a309e8d81ef6e76e8b0044984171bd4dbf820ac43c3f31f322a3777c2e208 598 main/binary-amd64/Packages
+ 9d5ece09d6a03fb16755be74d05607a3937e72643ad90a9854abf49d4f844bc5 406 main/binary-amd64/Packages.gz
+
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYIAB0WIQQngXo4GA1EAuz6mcoYVncaACzkcgUCaymCqgAKCRAYVncaACzk
+cs5/AP9Mp1ES4AqyvE3l2AzMlFsIei1iLRODSm710T/myYOhJAD+Ibv8ExMpK0xI
+z3Pdie+X1zCq1+r1hcnfbIAwwAbxfgs=
+=PUC8
+-----END PGP SIGNATURE-----
