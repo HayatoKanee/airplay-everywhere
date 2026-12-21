@@ -110,7 +110,7 @@ fn full_queue_leaves_the_entire_packet_for_retry() {
     let mut rest = [0i16; 5];
     renderer.render(&mut rest, 1, 1_000_000_000);
     assert_eq!(rest, [3, 4, 5, 6, 7]);
-    assert!(writer.push(7, &[1]).is_err());
+    assert!(writer.push(7, &[1u8]).is_err());
     assert!(writer.push(7, &[0; 14]).is_err());
 }
 
@@ -280,4 +280,15 @@ fn time_stereo_pcm_queue_and_renderer() {
         "60 s of stereo PCM in {elapsed:?} ({:?} per 10 ms block)",
         elapsed / blocks
     );
+}
+
+#[test]
+fn stereo_float_packet_is_saturated_and_published_atomically() {
+    let (mut writer, mut renderer) = playout(8000, 2, 8000);
+    assert!(writer.push(0, &[1f32]).is_err());
+    assert!(writer.push(0, &[0.5f32, -0.25, 1.25, -1.5]).unwrap());
+    writer.schedule(Some(timing(0)), true);
+    let mut output = [0i16; 4];
+    assert_eq!(renderer.render(&mut output, 2, 0).rendered, 2);
+    assert_eq!(output, [16384, -8192, i16::MAX, i16::MIN]);
 }

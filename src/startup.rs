@@ -19,7 +19,7 @@ pub enum Action {
     Uninstall,
 }
 
-fn directory() -> Result<PathBuf> {
+pub(crate) fn directory() -> Result<PathBuf> {
     Ok(env::home_dir()
         .context("Cannot locate user home")?
         .join(".airplay-everywhere"))

@@ -8,6 +8,7 @@ mod multiroom;
 #[path = "../native/src/playout.rs"]
 mod playout;
 mod startup;
+mod volume;
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -163,6 +164,8 @@ async fn monitor(
         }
         #[cfg(not(airplay_timed))]
         sleep(Duration::from_secs(2)).await;
+        #[cfg(airplay_timed)]
+        output.save_volume();
         let status = format!("{ready}\n{}{}", output.progress(), diagnostics::recent());
         if last != status {
             instance.report(&status);
@@ -246,9 +249,12 @@ async fn connect(
 ) -> Result<(RaopServer, Output, Ipv4Addr)> {
     let ip = options.address()?;
     let output = open_output().await?;
+    #[cfg(airplay_timed)]
+    let mut output = output;
     let mut server = receiver(name, ip, options.classic, output.speaker.clone(), id)?;
     #[cfg(airplay_timed)]
     if options.multiroom {
+        output.remember_volume(startup::directory()?.join("volume-db"));
         output
             .speaker
             .group
@@ -319,7 +325,8 @@ async fn run(options: &Options, name: &str) -> Result<()> {
     }
 }
 
-#[tokio::main]
+// Decoding and PTP are independent. CPAL owns its own playback thread.
+#[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     let options = Options::parse();
     if let Some(action) = options.action {

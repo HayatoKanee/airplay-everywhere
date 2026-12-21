@@ -1,6 +1,6 @@
 # Multiroom audio
 
-This guide covers the original Python receiver and the Rust shared-clock renderer. For the standalone Rust preview, see the [main README](../README.md).
+This guide covers the original Python receiver and the Rust shared-clock renderer. For the standalone Rust receiver, see the [main README](../README.md).
 
 Turn a computer and its speakers into an AirPlay 2 audio receiver. Play music from your iPhone through the computer alone or in sync with other AirPlay 2 speakers.
 

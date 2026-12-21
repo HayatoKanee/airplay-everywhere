@@ -87,9 +87,19 @@ async fn exchange(kind: u64) {
             .iter()
             .any(|(k, v)| k == "cn" && v == "0,1,2")
     );
+    assert!(
+        info.airplay_txt
+            .iter()
+            .any(|(k, v)| k == "model" && v == "AirPlay Everywhere Speaker")
+    );
     let mut c = BufReader::new(TcpStream::connect((ip, info.port)).await.unwrap());
     let info = request(&mut c, "GET /info", 1, None).await.unwrap();
     let info = info.as_dictionary().unwrap();
+    assert_eq!(
+        info["model"].as_string(),
+        Some("AirPlay Everywhere Speaker")
+    );
+    assert!(!info.contains_key("displays"));
     assert_eq!(info["pk"].as_data().unwrap().len(), 32);
     let features = info["features"].as_unsigned_integer().unwrap();
     assert_eq!(info["audioLatencies"].as_array().unwrap().len(), 1);

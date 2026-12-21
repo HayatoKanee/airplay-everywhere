@@ -98,7 +98,6 @@ pub(super) struct Track {
     schedule: Option<(u64, Timing)>,
     expires: u64,
     hold_until: Option<u64>,
-    scratch: Vec<u8>,
 }
 
 impl Track {
@@ -114,20 +113,13 @@ impl Track {
                 schedule: None,
                 expires: 0,
                 hold_until: None,
-                scratch: Vec::new(),
             },
             reader,
         )
     }
 
     pub fn push(&mut self, rtp: u32, samples: &[f32]) -> bool {
-        self.scratch.clear();
-        self.scratch.extend(
-            samples
-                .iter()
-                .flat_map(|&s| ((s * 32768.).round() as i16).to_le_bytes()),
-        );
-        match self.writer.push(rtp, &self.scratch) {
+        match self.writer.push(rtp, samples) {
             Ok(false) => return false,
             Err(_) => return true,
             Ok(true) => {}

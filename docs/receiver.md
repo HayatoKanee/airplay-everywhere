@@ -1,13 +1,13 @@
 # Standalone receiver
 
-Build from the repository root with `cargo build --release --locked`. The commands below assume that `target/release/airplay-everywhere` is on your path. On Windows the filename ends in `.exe`.
+Build the [Rust multiroom receiver](../README.md#quick-start) first. The commands here assume the executable in `target/multiroom/release/` is on your path. On Windows its filename ends in `.exe`.
 
 ## Run at login
 
 Place the executable in a permanent location first. Registration saves its path and the selected speaker options for your next login.
 
 ```sh
-airplay-everywhere install --classic --name "Living Room"
+airplay-everywhere install --multiroom --name "Living Room"
 airplay-everywhere status
 ```
 
@@ -32,38 +32,34 @@ Use a trusted home network. There is no access PIN. The receiver automatically s
 
 The receiver keeps a random public speaker ID in `~/.airplay-everywhere/speaker-id`. Classic and AirPlay 2 share this ID so a restart or profile change preserves the speaker’s identity in discovery. The file contains no pairing keys.
 
-The control listener and Bonjour advertisements use the selected interface. The protocol library manages additional media and timing sockets. It may listen for timing packets on UDP 319 and 320. Keep the receiver off public networks. Setting the `CI` environment variable disables Bonjour in the protocol library.
+Multiroom mode advertises one AirPlay 2 speaker on the selected interface. The preferred control port is TCP 7000. Classic uses TCP 5000. Additional media ports are negotiated per session. PTP uses UDP 319 and 320. Keep the receiver off public networks. Setting the `CI` environment variable disables Bonjour in the protocol library.
 
 | Feature | Verification |
 | --- | --- |
-| Windows | Release build, silent 48 kHz device callbacks, local discovery of both service records, Bonjour resolution and RTSP control from a separate Mac |
+| Windows | Release build, silent 48 kHz device callbacks, Bonjour discovery and RTSP control from a separate Mac |
 | Classic audio | An iPhone connected to the Windows receiver and delivered non-silent audio to the output callback. Synthetic tests cover 44.1 kHz playback and resampling to 48 kHz |
-| AirPlay 2 | In an iPhone test, discovery worked and the connection closed after two pairing requests, before audio setup. The cause remains under investigation. |
+| AirPlay 2 | The multiroom build completed pairing with an iPhone, received realtime ALAC and played through a Windows sound device. |
 | Linux x86-64 | Both Rust builds passed their functional tests on Ubuntu 26.04. The 48 kHz output check used an ALSA null device. Physical playback unverified |
 | Linux ARM64 and macOS | CI targets. Hardware playback unverified |
-| Multiroom | Tested on Windows with the [original receiver](multiroom.md). The Rust preview passed local RTSP and simulated clock tests on Windows and Linux |
+| Multiroom | An iPhone played to Windows and a HomePod together. The listener confirmed sync, volume control and the speaker icon. No acoustic offset was measured. |
+| Android TV | No Android application or device test yet |
 | Video and screen mirroring | Unsupported |
 
-## Experimental AirPlay 2
+## Multiroom playback
 
-The standard build uses [shairplay 0.13.0](https://docs.rs/crate/shairplay/0.13.0) for AirPlay 2 when you omit `--classic`. It plays a single stream. Pairing state is in memory. FairPlay and video are disabled. Senders requiring FairPlay cannot connect.
+Multiroom mode uses the default audio profile of [shairplay 0.13.0](https://docs.rs/crate/shairplay/0.13.0) with AirPlay 2 enabled. The preparation command verifies the published crate and applies [the receiver adapter](../multiroom.patch) to a private copy under `.runtime/`. The Cargo registry stays untouched. Repeat preparation after updating the adapter. Pairing state is in memory.
 
-For the standalone **multiroom preview**, install Git and tar alongside Rust. Run these commands from the repository root.
+On hosts that restrict low ports, the receiver must be able to bind both PTP ports. It joins the PTP multicast group on the selected interface and accepts timing data only from the sender and its listed peers on the local IPv4 subnet. It leaves the system clock alone.
 
-```sh
-cargo run --locked --example prepare_multiroom
-cargo --config .cargo/multiroom.toml test --locked
-cargo --config .cargo/multiroom.toml build --release --locked --target-dir target/multiroom
-target/multiroom/release/airplay-everywhere --multiroom --name "Living Room"
-```
+For a listening test, start music from an iPhone on a HomePod, then select the computer as a second speaker. Run `airplay-everywhere status`. Look for `PTP realtime locked` or `PTP buffered locked` and rising rendered frame counts. A brief handoff can occur when the speaker group changes. The missing-frame count can rise during startup before the first scheduled samples arrive. Watch for continued increases during playback. Buffered flushes currently reset the entire audio queue. Sample-accurate buffered seeking is unverified.
 
-The preparation step verifies the published crate, unpacks a private copy under `.runtime/` and applies [our changes](../multiroom.patch). It leaves the Cargo registry untouched. Repeat it after updating the patch. The preview uses the original Rust renderer and runs without Python. Run one receiver at a time.
+### Volume
 
-The preview needs UDP ports 319 and 320 for the shared clock. It joins the PTP multicast group on the selected interface and accepts timing data from the sender and its listed peers on the local IPv4 subnet. Check the host firewall and local port permissions. The receiver leaves the system clock alone.
+The individual AirPlay slider controls this receiver. The group slider adjusts the group through the sender. The receiver never changes the Windows master volume. On first use it starts at −18 dB. It saves the last requested level, including mute, to `~/.airplay-everywhere/volume-db`. A sender can request a new level when connecting.
 
-To test with an iPhone, select this receiver alone first, then add a HomePod. Run `airplay-everywhere status`. Look for `PTP`, `locked` and increasing rendered frame counts. Listen for an echo as you add or remove a speaker, pause, resume and seek. A clock lock alone cannot confirm acoustic alignment.
+### Classic playback
 
-The tests exercise RTSP setup, realtime and buffered timing, clock changes and expiry. The preview treats a buffered flush as a full queue reset. Sample-accurate seeking and playback with an actual HomePod remain unverified.
+Use `airplay-everywhere --classic --name "Living Room"` for a single speaker. A smaller build is available with `cargo build --release --locked`. That build in `target/release/` lacks the multiroom adapter and has limited AirPlay 2 compatibility. Use `--classic` with it.
 
 ## Development
 
@@ -71,8 +67,11 @@ The tests exercise RTSP setup, realtime and buffered timing, clock changes and e
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo run --locked --example prepare_multiroom
+cargo --config .cargo/multiroom.toml clippy --locked --all-targets -- -D warnings
+cargo --config .cargo/multiroom.toml test --locked
 ```
 
 The tests run without a sound card. For a device check, run `airplay-everywhere --check`. For an end-to-end test, use a separate sender to verify discovery, music playback, volume, pause, seek and reconnect. Record the sender OS, receiver OS, output device and mode.
 
-Original project code is [MIT licensed](../LICENSE). The [shairplay library](https://github.com/metaneutrons/shairplay-rust/blob/main/LICENSE) is LGPL-3.0-or-later. The changes in `multiroom.patch` are provided under the same LGPL-3.0-or-later terms as the library. Third-party code retains its own terms.
+Original project code is [MIT licensed](../LICENSE). The [shairplay crate](https://docs.rs/crate/shairplay/0.13.0) declares LGPL-3.0-or-later. Modified third-party files in `multiroom.patch` retain their upstream license notices, including file-specific SPDX identifiers.

@@ -1,5 +1,5 @@
 //! Default output for paced audio and, in the experimental build, PTP playback.
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -13,7 +13,9 @@ type Frame = [f32; 2];
 #[derive(Default)]
 struct State {
     discard_before: AtomicU64,
-    gain: AtomicU32,
+    volume: crate::volume::Volume,
+    #[cfg(airplay_timed)]
+    missing: AtomicU64,
     callbacks: AtomicU64,
     rendered: AtomicU64,
     signal: AtomicU64,
@@ -55,10 +57,7 @@ pub struct Renderer {
 
 pub fn pipeline(rate: u32) -> (Arc<Speaker>, Renderer) {
     let (tx, rx) = RingBuffer::new(rate as usize / 2);
-    let state = Arc::new(State {
-        gain: AtomicU32::new(1.0f32.to_bits()),
-        ..State::default()
-    });
+    let state = Arc::new(State::default());
     #[cfg(airplay_timed)]
     let (group, timed) = crate::multiroom::group(rate);
     let speaker = Speaker {
@@ -82,14 +81,6 @@ pub fn pipeline(rate: u32) -> (Arc<Speaker>, Renderer) {
         state,
     };
     (Arc::new(speaker), renderer)
-}
-
-fn gain(db: f32) -> f32 {
-    if !db.is_finite() || db <= -144.0 {
-        0.0
-    } else {
-        10.0f32.powf(db.min(0.0) / 20.0)
-    }
 }
 
 pub struct Handler(pub Arc<Speaker>);
@@ -133,11 +124,13 @@ impl AudioHandler for Handler {
         })
     }
 
+    #[cfg(airplay_timed)]
+    fn volume_db(&self) -> f32 {
+        self.0.state.volume.db()
+    }
+
     fn on_volume(&self, db: f32) {
-        self.0
-            .state
-            .gain
-            .store(gain(db).to_bits(), Ordering::Relaxed);
+        self.0.state.volume.set(db);
     }
 
     fn on_error(&self, error: &ShairplayError) {
@@ -210,7 +203,7 @@ impl Renderer {
         if !self.playing && available < self.prefill {
             return;
         }
-        let gain = f32::from_bits(self.state.gain.load(Ordering::Relaxed));
+        let gain = self.state.volume.gain();
         let count = available.min(out.len() / channels);
         self.playing = count == out.len() / channels;
         let Ok(chunk) = self.pcm.read_chunk(count) else {
@@ -240,6 +233,8 @@ impl Renderer {
 pub struct Output {
     _stream: cpal::Stream,
     pub speaker: Arc<Speaker>,
+    #[cfg(airplay_timed)]
+    level_file: Option<crate::volume::SavedVolume>,
 }
 
 #[cfg(airplay_timed)]
@@ -255,7 +250,10 @@ impl Renderer {
         };
         self.state.callbacks.fetch_add(1, Ordering::Relaxed);
         let block = track.render(out, channels, dac_ns);
-        let gain = f32::from_bits(self.state.gain.load(Ordering::Relaxed));
+        self.state
+            .missing
+            .fetch_add(block.missing as u64, Ordering::Relaxed);
+        let gain = self.state.volume.gain();
         if gain != 1. {
             for sample in out {
                 *sample = T::from_sample(f32::from_sample(*sample) * gain);
@@ -340,7 +338,26 @@ impl Output {
         Ok(Self {
             _stream: stream,
             speaker,
+            #[cfg(airplay_timed)]
+            level_file: None,
         })
+    }
+
+    #[cfg(airplay_timed)]
+    pub fn remember_volume(&mut self, path: std::path::PathBuf) {
+        self.level_file = Some(crate::volume::SavedVolume::load(
+            path,
+            &self.speaker.state.volume,
+        ));
+    }
+
+    #[cfg(airplay_timed)]
+    pub fn save_volume(&self) {
+        if let Some(file) = &self.level_file
+            && let Err(e) = file.save(&self.speaker.state.volume)
+        {
+            eprintln!("Saving volume failed: {e}");
+        }
     }
 
     #[cfg(airplay_timed)]
@@ -363,7 +380,9 @@ impl Output {
         #[cfg(airplay_timed)]
         if let Some(clock) = self.speaker.group.status() {
             return format!(
-                "{clock}, rendered frames: {}, non-silent blocks: {}",
+                "{clock}, volume: {:.1} dB, missing frames: {}, rendered frames: {}, non-silent blocks: {}",
+                state.volume.db(),
+                state.missing.load(Ordering::Relaxed),
                 state.rendered.load(Ordering::Relaxed),
                 state.signal.load(Ordering::Relaxed)
             );
@@ -380,5 +399,12 @@ impl Output {
 
     pub fn take_dropped(&self) -> u64 {
         self.speaker.state.dropped.swap(0, Ordering::Relaxed)
+    }
+}
+
+#[cfg(airplay_timed)]
+impl Drop for Output {
+    fn drop(&mut self) {
+        self.save_volume();
     }
 }

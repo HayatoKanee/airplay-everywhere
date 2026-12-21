@@ -39,21 +39,41 @@ pub(crate) struct Writer {
     channels: usize,
 }
 
+/// The desktop receiver decodes floats. The Python extension provides
+/// little-endian S16 bytes. Convert directly into the ring in both cases.
+pub(crate) trait PcmUnit: Sized {
+    const PER_SAMPLE: usize;
+    fn read(units: &[Self]) -> i16;
+}
+
+impl PcmUnit for u8 {
+    const PER_SAMPLE: usize = 2;
+    fn read(units: &[Self]) -> i16 {
+        i16::from_le_bytes([units[0], units[1]])
+    }
+}
+impl PcmUnit for f32 {
+    const PER_SAMPLE: usize = 1;
+    fn read(units: &[Self]) -> i16 {
+        (units[0] * 32768.).round() as i16
+    }
+}
+
 impl Writer {
     /// Accept the complete packet or leave it with the decoder for retry.
-    pub fn push(&mut self, timestamp: u32, bytes: &[u8]) -> Result<bool, &'static str> {
-        let stride = self.channels * 2;
-        let count = bytes.len() / stride;
-        if !bytes.len().is_multiple_of(stride) || count > self.queue.buffer().capacity() {
+    pub fn push<T: PcmUnit>(&mut self, timestamp: u32, pcm: &[T]) -> Result<bool, &'static str> {
+        let stride = self.channels * T::PER_SAMPLE;
+        let count = pcm.len() / stride;
+        if !pcm.len().is_multiple_of(stride) || count > self.queue.buffer().capacity() {
             return Err("Invalid PCM packet length");
         }
         if count > self.queue.slots() {
             return Ok(false);
         }
-        let frames = bytes.chunks_exact(stride).enumerate().map(|(i, bytes)| {
-            let left = i16::from_le_bytes([bytes[0], bytes[1]]);
-            let right = if stride == 4 {
-                i16::from_le_bytes([bytes[2], bytes[3]])
+        let frames = pcm.chunks_exact(stride).enumerate().map(|(i, frame)| {
+            let left = T::read(frame);
+            let right = if self.channels == 2 {
+                T::read(&frame[T::PER_SAMPLE..])
             } else {
                 left
             };

@@ -265,3 +265,48 @@ fn login_can_follow_a_named_adapter_without_pinning_dhcp() {
     );
     assert!(Options::try_parse_from(["airplay", "--interface", "eth0\n"]).is_err());
 }
+
+#[cfg(airplay_timed)]
+#[tokio::test]
+async fn airplay_volume_readback_round_trips_over_rtsp() {
+    use tokio::io::AsyncReadExt;
+    timeout(Duration::from_secs(6), async {
+        let ip = Ipv4Addr::LOCALHOST;
+        let (speaker, _) = audio::pipeline(48_000);
+        let handler = Handler(speaker.clone());
+        handler.on_volume(-18.);
+        let mut server = receiver("Volume", ip, false, speaker, [2, 1, 2, 3, 4, 5]).unwrap();
+        server.start().await.unwrap();
+        let addr = (ip, server.service_info().port);
+        let header = "Content-Type: text/parameters\r\n";
+        for (change, expected) in [
+            ("", -18.0f32),
+            ("progress: 10/15/20\r\nvolume:-12.5\r\n", -12.5),
+            ("volume: NaN\r\n", -12.5),
+            ("volume: -144\r\n", -144.0),
+            ("volume: 4.5\r\n", 0.0),
+        ] {
+            let mut c = BufReader::new(TcpStream::connect(addr).await.unwrap());
+            if !change.is_empty() {
+                request(&mut c, "SET_PARAMETER", 1, header, change).await;
+            }
+            let headers = request(&mut c, "GET_PARAMETER", 2, header, "volume\r\n").await;
+            let len = headers
+                .lines()
+                .find_map(|s| s.strip_prefix("Content-Length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut buf = vec![0u8; len];
+            c.read_exact(&mut buf).await.unwrap();
+            assert_eq!(
+                String::from_utf8(buf).unwrap(),
+                format!("volume: {expected:.6}\r\n")
+            );
+            assert_eq!(handler.volume_db(), expected);
+        }
+        server.stop().await;
+    })
+    .await
+    .unwrap()
+}
