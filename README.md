@@ -4,7 +4,7 @@ Play music from your iPhone through your computer’s speakers.
 
 ![A phone streaming music to a laptop and a pair of speakers](docs/receiver.jpg)
 
-The **Rust preview** runs as a single executable without Python. It supports classic AirPlay audio and experimental AirPlay 2 audio for one speaker. For synchronized playback with other speakers, use the [multiroom receiver](docs/multiroom.md).
+The standalone Rust receiver plays classic AirPlay audio without Python. For synchronized speakers, use the [original multiroom receiver](docs/multiroom.md) or try the [Rust AirPlay 2 preview](docs/receiver.md#experimental-airplay-2).
 
 ## Quick start
 
@@ -13,7 +13,7 @@ Install [Rust](https://rustup.rs/) 1.94 or later. On Debian and Ubuntu, also ins
 Run this command from the repository root.
 
 ```sh
-cargo run --release --locked -- --name "Living Room"
+cargo run --release --locked -- --classic --name "Living Room"
 ```
 
 On the same trusted network, play a song on your iPhone. Open **Control Center → AirPlay → Living Room**. Keep the terminal open while listening. Press **Ctrl+C** to stop.
@@ -21,7 +21,7 @@ On the same trusted network, play a song on your iPhone. Open **Control Center �
 ## Troubleshooting
 
 - **Speaker missing?** Run `airplay-everywhere --list` and select your network adapter with `--interface`. Check that the firewall allows the receiver on your home network.
-- **No sound?** Run `airplay-everywhere --check` to test the default output silently. Try `--classic` if your sender cannot connect.
+- **No sound?** Run `airplay-everywhere --check` to test the default output silently.
 
 The executable is in `target/release/`. See [startup and compatibility](docs/receiver.md) for login settings, platform tests and limitations.
 

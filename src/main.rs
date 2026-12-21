@@ -2,6 +2,11 @@
 
 mod audio;
 mod diagnostics;
+#[cfg(airplay_timed)]
+mod multiroom;
+#[cfg(airplay_timed)]
+#[path = "../native/src/playout.rs"]
+mod playout;
 mod startup;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -39,6 +44,10 @@ struct Options {
     /// Advertise classic AirPlay instead of experimental AirPlay 2 audio.
     #[arg(long)]
     classic: bool,
+    /// Use PTP-scheduled AirPlay 2 audio (experimental).
+    #[cfg(airplay_timed)]
+    #[arg(long, conflicts_with = "classic")]
+    multiroom: bool,
     /// List eligible local IPv4 addresses and exit.
     #[arg(long, conflicts_with = "check")]
     list: bool,
@@ -135,6 +144,17 @@ async fn monitor(
     let mut callbacks = output.callbacks();
     let mut last = String::new();
     loop {
+        #[cfg(airplay_timed)]
+        if options.multiroom {
+            for _ in 0..8 {
+                sleep(Duration::from_millis(250)).await;
+                ensure!(output.speaker.group.healthy(), "PTP listener stopped");
+                output.calibrate();
+            }
+        } else {
+            sleep(Duration::from_secs(2)).await;
+        }
+        #[cfg(not(airplay_timed))]
         sleep(Duration::from_secs(2)).await;
         let status = format!("{ready}\n{}{}", output.progress(), diagnostics::recent());
         if last != status {
@@ -171,6 +191,10 @@ impl Options {
         args.push("--at-login".into());
         if self.classic {
             args.push("--classic".into());
+        }
+        #[cfg(airplay_timed)]
+        if self.multiroom {
+            args.push("--multiroom".into());
         }
         if let Some(ip) = self.bind {
             args.push(format!("--bind={ip}"));
@@ -212,6 +236,15 @@ async fn connect(options: &Options, name: &str) -> Result<(RaopServer, Output, I
     let ip = options.address()?;
     let output = open_output().await?;
     let mut server = receiver(name, ip, options.classic, output.speaker.clone())?;
+    #[cfg(airplay_timed)]
+    if options.multiroom {
+        output
+            .speaker
+            .group
+            .start(ip, &server.service_info().raop_name)
+            .await?;
+        output.calibrate();
+    }
     if let Err(error) = server.start().await {
         server.stop().await;
         return Err(error).context("Starting AirPlay");
@@ -235,6 +268,13 @@ async fn run(options: &Options, name: &str) -> Result<()> {
                 let profile = if options.classic {
                     "Classic"
                 } else {
+                    #[cfg(airplay_timed)]
+                    if options.multiroom {
+                        "AirPlay 2 PTP preview"
+                    } else {
+                        "AirPlay 2 preview"
+                    }
+                    #[cfg(not(airplay_timed))]
                     "AirPlay 2 preview"
                 };
                 let ready = format!(

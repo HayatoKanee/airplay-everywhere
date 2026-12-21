@@ -52,6 +52,7 @@ impl Visit for Entry {
                         "FLUSH",
                         "SETRATEANCHORTIME",
                         "SETPEERS",
+                        "SETPEERSX",
                         "FLUSHBUFFERED",
                     ],
                 )

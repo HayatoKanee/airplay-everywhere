@@ -1,5 +1,4 @@
-//! Single-speaker output. The protocol engine delivers paced PCM without RTP
-//! timestamps. Never invent a clock mapping for the multiroom renderer.
+//! Default output for paced audio and, in the experimental build, PTP playback.
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -30,6 +29,8 @@ struct Writer {
 
 pub struct Speaker {
     pub rate: u32,
+    #[cfg(airplay_timed)]
+    pub group: Arc<crate::multiroom::Group>,
     // Multiple senders can overlap briefly. Only the protocol threads take
     // this lock. The sound card always owns the independent ring reader.
     writer: Mutex<Writer>,
@@ -44,6 +45,8 @@ struct Session {
 
 pub struct Renderer {
     pcm: Consumer<Frame>,
+    #[cfg(airplay_timed)]
+    timed: crate::multiroom::Reader,
     consumed: u64,
     prefill: usize,
     playing: bool,
@@ -56,7 +59,11 @@ pub fn pipeline(rate: u32) -> (Arc<Speaker>, Renderer) {
         gain: AtomicU32::new(1.0f32.to_bits()),
         ..State::default()
     });
+    #[cfg(airplay_timed)]
+    let (group, timed) = crate::multiroom::group(rate);
     let speaker = Speaker {
+        #[cfg(airplay_timed)]
+        group,
         rate,
         writer: Mutex::new(Writer {
             pcm: tx,
@@ -67,6 +74,8 @@ pub fn pipeline(rate: u32) -> (Arc<Speaker>, Renderer) {
     };
     let renderer = Renderer {
         pcm: rx,
+        #[cfg(airplay_timed)]
+        timed,
         consumed: 0,
         prefill: rate as usize / 20,
         playing: false,
@@ -86,6 +95,20 @@ fn gain(db: f32) -> f32 {
 pub struct Handler(pub Arc<Speaker>);
 
 impl AudioHandler for Handler {
+    #[cfg(airplay_timed)]
+    fn external_clock(&self) -> bool {
+        self.0.group.enabled()
+    }
+
+    #[cfg(airplay_timed)]
+    fn timed_session(
+        &self,
+        peer: std::net::IpAddr,
+        kind: u64,
+    ) -> Option<Arc<dyn shairplay::raop::TimedSession>> {
+        self.0.group.session(peer, kind)
+    }
+
     fn audio_init(&self, format: AudioFormat) -> Box<dyn AudioSession> {
         let speaker = &self.0;
         let mut writer = speaker.writer.lock().unwrap();
@@ -219,16 +242,54 @@ pub struct Output {
     pub speaker: Arc<Speaker>,
 }
 
-fn stream<T: SizedSample + FromSample<f32>>(
+#[cfg(airplay_timed)]
+impl Renderer {
+    fn timed<T>(&mut self, out: &mut [T], channels: usize, dac_ns: u64) -> bool
+    where
+        T: Sample + FromSample<i16> + FromSample<f32>,
+        f32: FromSample<T>,
+    {
+        self.timed.update();
+        let Some(track) = self.timed.output_buffer_mut() else {
+            return false;
+        };
+        self.state.callbacks.fetch_add(1, Ordering::Relaxed);
+        let block = track.render(out, channels, dac_ns);
+        let gain = f32::from_bits(self.state.gain.load(Ordering::Relaxed));
+        if gain != 1. {
+            for sample in out {
+                *sample = T::from_sample(f32::from_sample(*sample) * gain);
+            }
+        }
+        self.state
+            .rendered
+            .fetch_add(block.rendered as u64, Ordering::Relaxed);
+        if block.signal && gain > 0. {
+            self.state.signal.fetch_add(1, Ordering::Relaxed);
+        }
+        true
+    }
+}
+
+fn stream<T: SizedSample + FromSample<f32> + FromSample<i16>>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
     mut renderer: Renderer,
-) -> Result<cpal::Stream> {
+) -> Result<cpal::Stream>
+where
+    f32: FromSample<T>,
+{
     let channels = config.channels as usize;
     let state = renderer.state.clone();
     Ok(device.build_output_stream(
         config,
-        move |out: &mut [T], _| renderer.render(out, channels),
+        move |out: &mut [T], _info| {
+            #[cfg(airplay_timed)]
+            if renderer.timed(out, channels, _info.timestamp().playback.as_nanos() as u64) {
+                return;
+            }
+            renderer.render(out, channels)
+        },
         move |err| {
             state.failed.store(true, Ordering::Release);
             eprintln!("Audio device error: {err}");
@@ -282,6 +343,13 @@ impl Output {
         })
     }
 
+    #[cfg(airplay_timed)]
+    pub fn calibrate(&self) {
+        self.speaker
+            .group
+            .calibrate(|| self._stream.now().as_nanos());
+    }
+
     pub fn callbacks(&self) -> u64 {
         self.speaker.state.callbacks.load(Ordering::Relaxed)
     }
@@ -291,8 +359,16 @@ impl Output {
     }
 
     pub fn progress(&self) -> String {
-        let writer = self.speaker.writer.lock().unwrap();
         let state = &self.speaker.state;
+        #[cfg(airplay_timed)]
+        if let Some(clock) = self.speaker.group.status() {
+            return format!(
+                "{clock}, rendered frames: {}, non-silent blocks: {}",
+                state.rendered.load(Ordering::Relaxed),
+                state.signal.load(Ordering::Relaxed)
+            );
+        }
+        let writer = self.speaker.writer.lock().unwrap();
         format!(
             "Audio sessions: {}, queued frames: {}, rendered frames: {}, non-silent blocks: {}",
             writer.generation,

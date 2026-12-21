@@ -6,6 +6,7 @@ const RTP_CYCLE: f64 = 4_294_967_296.0;
 type Stereo = [i16; 2];
 
 #[cfg(test)]
+#[path = "playout/tests.rs"]
 mod tests;
 
 #[derive(Clone, Copy)]

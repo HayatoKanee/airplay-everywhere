@@ -24,6 +24,10 @@ jobs:
       - run: cargo +stable test --locked
       - run: cargo +stable build --release --locked
       - run: cargo +stable run --release --locked -- --version
+      - name: Prepare the standalone multiroom build
+        run: cargo +stable run --locked --example prepare_multiroom
+      - run: cargo +stable --config .cargo/multiroom.toml clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable --config .cargo/multiroom.toml test --locked
 
   multiroom:
     runs-on: ${{ matrix.os }}
